@@ -1,0 +1,580 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_compass/flutter_compass.dart';
+import 'package:intl/intl.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import '../models/attendance_record.dart';
+import '../services/database_service.dart';
+import '../services/attendance_status_service.dart';
+import '../services/location_service.dart';
+import '../services/web_attendance_service.dart';
+import '../widgets/gps_watermark_overlay.dart';
+
+class CameraAttendanceScreen extends StatefulWidget {
+  final String attendanceType; // 'CHECK_IN' atau 'CHECK_OUT'
+  final String employeeId;
+  final String employeeName;
+
+  const CameraAttendanceScreen({
+    super.key,
+    required this.attendanceType,
+    required this.employeeId,
+    required this.employeeName,
+  });
+
+  @override
+  State<CameraAttendanceScreen> createState() => _CameraAttendanceScreenState();
+}
+
+class _CameraAttendanceScreenState extends State<CameraAttendanceScreen> {
+  CameraController? _cameraController;
+  List<CameraDescription> _cameras = [];
+  int _selectedCameraIndex = 0;
+
+  LocationDataResult? _locationData;
+  double? _compassHeading;
+  StreamSubscription<CompassEvent>? _compassSub;
+  Timer? _clockTimer;
+
+  String _dateText = '';
+  String _timeText = '';
+  String? _captureStatusLabel;
+  bool _isInitializing = true;
+  bool _isCapturing = false;
+  File? _capturedRawFile;
+  Uint8List? _capturedRawBytes;
+  String? _errorMessage;
+
+  final GlobalKey _repaintBoundaryKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    _updateClock();
+    _clockTimer =
+        Timer.periodic(const Duration(seconds: 1), (_) => _updateClock());
+    _initAllSensors();
+  }
+
+  DateTime _toJakartaTime(DateTime time) =>
+      time.toUtc().add(const Duration(hours: 7));
+
+  String _formatDate(DateTime now) {
+    const weekdays = [
+      'Senin',
+      'Selasa',
+      'Rabu',
+      'Kamis',
+      'Jumat',
+      'Sabtu',
+      'Minggu',
+    ];
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'Mei',
+      'Jun',
+      'Jul',
+      'Agu',
+      'Sep',
+      'Okt',
+      'Nov',
+      'Des',
+    ];
+    final weekday = weekdays[now.weekday - 1];
+    final month = months[now.month - 1];
+    return '$weekday, ${now.day.toString().padLeft(2, '0')} $month ${now.year}';
+  }
+
+  void _updateClock() {
+    final now = _toJakartaTime(DateTime.now());
+    if (mounted) {
+      setState(() {
+        _dateText = _formatDate(now);
+        _timeText = DateFormat('HH:mm').format(now);
+      });
+    }
+  }
+
+  Future<void> _initAllSensors() async {
+    try {
+      // 1. Inisialisasi Kamera
+      _cameras = await availableCameras();
+      if (_cameras.isEmpty) {
+        throw Exception('Kamera tidak ditemukan pada perangkat.');
+      }
+      await _startCamera(_selectedCameraIndex);
+
+      // 2. Listener Kompas
+      _compassSub = FlutterCompass.events?.listen((event) {
+        if (mounted) {
+          setState(() {
+            _compassHeading = event.heading;
+          });
+        }
+      });
+
+      // 3. Ambil Koordinat GPS & Reverse Geocoding
+      final loc = await LocationService.getCurrentLocationDetails();
+      if (mounted) {
+        setState(() {
+          _locationData = loc;
+          _isInitializing = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = e.toString().replaceAll('Exception: ', '');
+          _isInitializing = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _startCamera(int index) async {
+    if (_cameraController != null) {
+      await _cameraController!.dispose();
+    }
+    final controller = CameraController(
+      _cameras[index],
+      ResolutionPreset.high,
+      enableAudio: false,
+    );
+    await controller.initialize();
+    if (mounted) {
+      setState(() {
+        _cameraController = controller;
+      });
+    }
+  }
+
+  Future<void> _switchCamera() async {
+    if (_cameras.length < 2) return;
+    _selectedCameraIndex = (_selectedCameraIndex + 1) % _cameras.length;
+    await _startCamera(_selectedCameraIndex);
+  }
+
+  Future<void> _captureAndBurnWatermark() async {
+    if (_cameraController == null || !_cameraController!.value.isInitialized)
+      return;
+    if (_locationData == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Menunggu kunci lokasi GPS...')),
+      );
+      return;
+    }
+
+    setState(() => _isCapturing = true);
+
+    try {
+      if (!kIsWeb) {
+        final freshLocation = await LocationService.getCurrentLocationDetails();
+        if (!mounted) return;
+        setState(() => _locationData = freshLocation);
+      }
+
+      final captureTimestamp = DateTime.now();
+      final captureTimeWib = _toJakartaTime(captureTimestamp);
+      final hasPermit = await AttendanceStatusService.hasApprovedPermitOnDate(
+        employeeId: widget.employeeId,
+        employeeName: widget.employeeName,
+        date: captureTimeWib,
+      );
+      final attendanceStatus = AttendanceStatusService.calculate(
+        type: widget.attendanceType,
+        attendanceTime: captureTimeWib,
+        hasPermit: hasPermit,
+      );
+      if (!mounted) return;
+      setState(() {
+        _captureStatusLabel = attendanceStatus.statusLabel;
+        _dateText = _formatDate(captureTimeWib);
+        _timeText = DateFormat('HH:mm').format(captureTimeWib);
+      });
+
+      // 1. Ambil foto langsung dari kamera
+      final XFile photo = await _cameraController!.takePicture();
+      if (kIsWeb) {
+        final bytes = await photo.readAsBytes();
+        setState(() => _capturedRawBytes = bytes);
+      } else {
+        setState(() => _capturedRawFile = File(photo.path));
+      }
+
+      // Tunggu preview foto dan watermark benar-benar ter-render.
+      await WidgetsBinding.instance.endOfFrame;
+      await Future.delayed(const Duration(milliseconds: 100));
+      if (!mounted) return;
+
+      // 2. Tangkap gabungan Foto + Overlay GPS menjadi gambar permanen (PNG/JPG)
+      final boundaryContext = _repaintBoundaryKey.currentContext;
+      if (boundaryContext == null) {
+        throw Exception('Pratinjau kamera belum siap. Coba tekan tombol lagi.');
+      }
+      final renderObject = boundaryContext.findRenderObject();
+      if (renderObject is! RenderRepaintBoundary) {
+        throw Exception('Area pratinjau kamera belum siap.');
+      }
+      final RenderRepaintBoundary boundary = renderObject;
+      final ui.Image image = await boundary.toImage(pixelRatio: 2.5);
+      final ByteData? byteData =
+          await image.toByteData(format: ui.ImageByteFormat.png);
+
+      if (byteData == null) {
+        throw Exception('Gagal memproses watermark foto.');
+      }
+
+      final Uint8List pngBytes = byteData.buffer.asUint8List();
+
+      final now = captureTimestamp;
+      final record = AttendanceRecord(
+        type: widget.attendanceType,
+        timestamp: now.toIso8601String(),
+        dateLabel: DateFormat('EEEE, dd MMMM yyyy').format(captureTimestamp),
+        timeLabel: DateFormat('HH:mm').format(captureTimeWib),
+        latitude: _locationData!.latitude,
+        longitude: _locationData!.longitude,
+        accuracy: _locationData!.accuracy,
+        altitude: _locationData!.altitude,
+        heading: _compassHeading,
+        address: _locationData!.fullAddress,
+        employeeId: widget.employeeId,
+        employeeName: widget.employeeName,
+        hasPermit: attendanceStatus.hasPermit,
+        lateMinutes: attendanceStatus.lateMinutes,
+        earlyLeaveMinutes: attendanceStatus.earlyLeaveMinutes,
+        statusLabel: attendanceStatus.statusLabel,
+        imagePath:
+            kIsWeb ? 'data:image/png;base64,${base64Encode(pngBytes)}' : '',
+      );
+
+      if (kIsWeb) {
+        await WebAttendanceService.insertRecord(record);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.teal,
+            content: Text(
+              'Absensi ${widget.attendanceType == 'CHECK_IN' ? 'Masuk' : 'Pulang'} berhasil disimpan permanen di Web.',
+            ),
+          ),
+        );
+        Navigator.pop(context, true);
+        return;
+      }
+
+      // 3. Simpan ke direktori dokumen aplikasi
+      final directory = await getApplicationDocumentsDirectory();
+      final fileName =
+          'ABSEN_${widget.attendanceType}_${DateTime.now().millisecondsSinceEpoch}.png';
+      final savedPath = p.join(directory.path, fileName);
+      final savedFile = File(savedPath);
+      await savedFile.writeAsBytes(pngBytes);
+
+      // 4. Simpan ke SQLite Riwayat Absensi
+      final androidRecord = AttendanceRecord(
+        type: record.type,
+        timestamp: record.timestamp,
+        dateLabel: record.dateLabel,
+        timeLabel: record.timeLabel,
+        latitude: record.latitude,
+        longitude: record.longitude,
+        accuracy: record.accuracy,
+        altitude: record.altitude,
+        heading: record.heading,
+        address: record.address,
+        employeeId: record.employeeId,
+        employeeName: record.employeeName,
+        hasPermit: record.hasPermit,
+        lateMinutes: record.lateMinutes,
+        earlyLeaveMinutes: record.earlyLeaveMinutes,
+        statusLabel: record.statusLabel,
+        imagePath: savedPath,
+      );
+
+      await DatabaseService.instance.insertRecord(androidRecord);
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: Colors.teal,
+          content: Text(
+            'Absensi ${widget.attendanceType == 'CHECK_IN' ? 'Masuk' : 'Pulang'} berhasil disimpan!',
+          ),
+        ),
+      );
+      Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _capturedRawFile = null;
+          _capturedRawBytes = null;
+          _captureStatusLabel = null;
+          _isCapturing = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal mengambil foto: $e')),
+        );
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _clockTimer?.cancel();
+    _compassSub?.cancel();
+    _cameraController?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isCheckIn = widget.attendanceType == 'CHECK_IN';
+
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: Text(
+          isCheckIn ? 'Foto Absensi Masuk' : 'Foto Absensi Pulang',
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Perbarui GPS',
+            onPressed: () async {
+              final loc = await LocationService.getCurrentLocationDetails();
+              setState(() => _locationData = loc);
+            },
+          ),
+        ],
+      ),
+      body: _errorMessage != null
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.gps_off,
+                        color: Colors.blueAccent, size: 56),
+                    const SizedBox(height: 12),
+                    Text(
+                      _errorMessage!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white, fontSize: 15),
+                    ),
+                    const SizedBox(height: 20),
+                    ElevatedButton(
+                      onPressed: () {
+                        setState(() {
+                          _errorMessage = null;
+                          _isInitializing = true;
+                        });
+                        _initAllSensors();
+                      },
+                      child: const Text('Coba Lagi'),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : Column(
+              children: [
+                // Area Preview Kamera + Watermark GPS (RepaintBoundary)
+                Expanded(
+                  child: Center(
+                    child: AspectRatio(
+                      aspectRatio: 3 / 4,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(16),
+                        child: RepaintBoundary(
+                          key: _repaintBoundaryKey,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              if (_capturedRawBytes != null)
+                                Image.memory(_capturedRawBytes!,
+                                    fit: BoxFit.cover)
+                              else if (_capturedRawFile != null)
+                                Image.file(_capturedRawFile!, fit: BoxFit.cover)
+                              else if (_cameraController != null &&
+                                  _cameraController!.value.isInitialized)
+                                CameraPreview(_cameraController!)
+                              else
+                                const Center(
+                                  child: CircularProgressIndicator(
+                                    color: Colors.blue,
+                                  ),
+                                ),
+
+                              // Overlay Telemetry GPS Real-Time
+                              GpsWatermarkOverlay(
+                                location: _locationData,
+                                heading: _compassHeading,
+                                dateText: _dateText,
+                                timeText: _timeText,
+                                attendanceType: widget.attendanceType,
+                                employeeId: widget.employeeId,
+                                employeeName: widget.employeeName,
+                                statusLabel: _captureStatusLabel,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+                // Status Bar GPS & Kontrol Shutter (Style Gambar 3)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF121212),
+                    borderRadius:
+                        BorderRadius.vertical(top: Radius.circular(24)),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            _locationData != null
+                                ? Icons.gps_fixed
+                                : Icons.gps_not_fixed,
+                            color: _locationData != null
+                                ? Colors.greenAccent
+                                : Colors.blueAccent,
+                            size: 16,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            _locationData != null
+                                ? 'GPS Terkunci (Akurasi Â±${_locationData!.accuracy.toStringAsFixed(1)}m)'
+                                : 'Mengunci sinyal satelit GPS...',
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            kIsWeb
+                                ? Icons.info_outline
+                                : Icons.verified_user_outlined,
+                            color:
+                                kIsWeb ? Colors.blueAccent : Colors.greenAccent,
+                            size: 14,
+                          ),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              kIsWeb
+                                  ? 'Web tidak dapat memverifikasi Fake GPS.'
+                                  : 'Pemeriksaan mock GPS aktif saat menyimpan.',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white60,
+                                fontSize: 10,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceAround,
+                        children: [
+                          // Tombol Ganti Kamera (Depan / Belakang)
+                          IconButton(
+                            onPressed: _isCapturing ? null : _switchCamera,
+                            icon: const Icon(
+                              Icons.cameraswitch_rounded,
+                              color: Colors.white,
+                              size: 30,
+                            ),
+                          ),
+
+                          // Tombol Shutter Utama
+                          GestureDetector(
+                            onTap: (_isCapturing || _isInitializing)
+                                ? null
+                                : _captureAndBurnWatermark,
+                            child: Container(
+                              width: 72,
+                              height: 72,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: const Color(0xFFFF9800),
+                                  width: 4,
+                                ),
+                              ),
+                              padding: const EdgeInsets.all(5),
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: _isCapturing
+                                      ? Colors.grey
+                                      : const Color(0xFFFF9800),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: _isCapturing
+                                    ? const Padding(
+                                        padding: EdgeInsets.all(16),
+                                        child: CircularProgressIndicator(
+                                          color: Colors.white,
+                                          strokeWidth: 2.5,
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.camera_alt_rounded,
+                                        color: Colors.white,
+                                        size: 32,
+                                      ),
+                              ),
+                            ),
+                          ),
+
+                          // Tombol Batal
+                          IconButton(
+                            onPressed: _isCapturing
+                                ? null
+                                : () => Navigator.pop(context),
+                            icon: const Icon(
+                              Icons.close_rounded,
+                              color: Colors.white,
+                              size: 30,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+}
