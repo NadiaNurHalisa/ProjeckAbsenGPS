@@ -9,7 +9,7 @@ import 'api_service.dart';
 import 'location_service.dart';
 
 class LocationTrailService {
-  static const _recordInterval = Duration(minutes: 10);
+  static const _recordInterval = Duration(minutes: 15);
   static StreamSubscription<Position>? _positionSubscription;
   static Timer? _webTimer;
   static Timer? _shiftEndTimer;
@@ -66,7 +66,7 @@ class LocationTrailService {
               foregroundNotificationConfig: const ForegroundNotificationConfig(
                 notificationTitle: 'Pelacakan lokasi kerja aktif',
                 notificationText:
-                    'Lokasi direkam setiap 10 menit pada jam kerja.',
+                    'Lokasi direkam setiap 15 menit pada jam kerja.',
                 notificationChannelName: 'Pelacakan lokasi kerja',
                 enableWakeLock: true,
                 setOngoing: true,
@@ -137,34 +137,14 @@ class LocationTrailService {
         .toList();
   }
 
-  static Future<bool> synchronizeAttendanceSession({
+  static Future<bool> isAttendanceSessionActive({
     required String accessToken,
-    required bool hasLocalCheckIn,
-    required bool hasLocalCheckOut,
   }) async {
     final response = await ApiService.get(
       '/attendance/session',
       token: accessToken,
     );
-    var checkedIn = response['checkedIn'] == true;
-    var active = response['active'] == true;
-
-    if (!checkedIn && hasLocalCheckIn && !hasLocalCheckOut) {
-      await ApiService.post(
-        '/attendance/check-in',
-        token: accessToken,
-      );
-      checkedIn = true;
-      active = true;
-    }
-    if (active && hasLocalCheckOut) {
-      await ApiService.post(
-        '/attendance/check-out',
-        token: accessToken,
-      );
-      active = false;
-    }
-    return checkedIn && active;
+    return response['checkedIn'] == true && response['active'] == true;
   }
 
   static Future<void> _requestLocationPermissions() async {

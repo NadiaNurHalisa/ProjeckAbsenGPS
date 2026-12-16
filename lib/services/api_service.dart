@@ -20,13 +20,47 @@ class ApiService {
 
   static String get _baseUrl {
     if (_configuredBaseUrl.isNotEmpty) {
-      return _configuredBaseUrl.replaceFirst(RegExp(r'/$'), '');
+      final configured = _configuredBaseUrl.replaceFirst(RegExp(r'/$'), '');
+      final uri = Uri.tryParse(configured);
+      if (kReleaseMode &&
+          (uri == null ||
+              (uri.scheme != 'https' &&
+                  !(kIsWeb && _isLocalDevelopmentHost(uri.host))) ||
+              (!kIsWeb && _isLocalDevelopmentHost(uri.host)))) {
+        throw StateError(
+          'Build rilis harus memakai API_BASE_URL HTTPS milik server produksi.',
+        );
+      }
+      return configured;
     }
-    if (kIsWeb) return 'http://localhost:5000/api';
+    if (kIsWeb) {
+      final uri = Uri.base;
+      if (kReleaseMode &&
+          uri.scheme != 'https' &&
+          !_isLocalDevelopmentHost(uri.host)) {
+        throw StateError('Aplikasi Web rilis harus dibuka melalui HTTPS.');
+      }
+      return '${uri.origin}/api';
+    }
+    if (kReleaseMode) {
+      throw StateError(
+        'Atur API_BASE_URL saat build rilis, misalnya '
+        '--dart-define=API_BASE_URL=https://api.example.com/api.',
+      );
+    }
     if (defaultTargetPlatform == TargetPlatform.android) {
       return 'http://10.0.2.2:5000/api';
     }
     return 'http://localhost:5000/api';
+  }
+
+  static bool _isLocalDevelopmentHost(String host) {
+    final normalizedHost = host.toLowerCase();
+    return normalizedHost == 'localhost' ||
+        normalizedHost.endsWith('.localhost') ||
+        normalizedHost == '127.0.0.1' ||
+        normalizedHost == '::1' ||
+        normalizedHost == '10.0.2.2';
   }
 
   static Future<Map<String, dynamic>> get(
@@ -51,6 +85,38 @@ class ApiService {
         'Tidak dapat terhubung ke server API ($_baseUrl). '
         'Pastikan server Flask aktif dan alamat API benar.',
         statusCode: null,
+      );
+    }
+  }
+
+  static Future<Uint8List> getBytes(
+    String path, {
+    required String token,
+    Map<String, String>? queryParameters,
+  }) async {
+    final uri = Uri.parse('$_baseUrl$path').replace(
+      queryParameters: queryParameters,
+    );
+    try {
+      final response = await http
+          .get(uri, headers: _headers(token))
+          .timeout(const Duration(seconds: 60));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        _decode(response);
+        throw ApiException(
+          'Unduhan gagal (${response.statusCode}).',
+          statusCode: response.statusCode,
+        );
+      }
+      return response.bodyBytes;
+    } on TimeoutException {
+      throw const ApiException(
+        'Unduhan melewati batas waktu. Periksa koneksi dan coba lagi.',
+      );
+    } on http.ClientException {
+      throw ApiException(
+        'Tidak dapat terhubung ke server API ($_baseUrl). '
+        'Pastikan server Flask aktif dan alamat API benar.',
       );
     }
   }
@@ -93,6 +159,27 @@ class ApiService {
             headers: _headers(token),
             body: jsonEncode(body),
           )
+          .timeout(const Duration(seconds: 20));
+      return _decode(response);
+    } on TimeoutException {
+      throw const ApiException(
+        'Server tidak merespons. Periksa koneksi dan pastikan server API aktif.',
+      );
+    } on http.ClientException {
+      throw ApiException(
+        'Tidak dapat terhubung ke server API ($_baseUrl). '
+        'Pastikan server Flask aktif dan alamat API benar.',
+      );
+    }
+  }
+
+  static Future<Map<String, dynamic>> delete(
+    String path, {
+    required String token,
+  }) async {
+    try {
+      final response = await http
+          .delete(Uri.parse('$_baseUrl$path'), headers: _headers(token))
           .timeout(const Duration(seconds: 20));
       return _decode(response);
     } on TimeoutException {

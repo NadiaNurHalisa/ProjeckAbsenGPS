@@ -1,11 +1,11 @@
 {
-    "name": "gps_attendance_app",
-    "short_name": "gps_attendance_app",
+    "name": "Absensi Foto GPS",
+    "short_name": "Absensi GPS",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "description": "Aplikasi absensi pegawai dengan foto dan lokasi GPS.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

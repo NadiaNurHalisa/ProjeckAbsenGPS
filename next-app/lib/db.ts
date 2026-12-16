@@ -1,0 +1,163 @@
+import { Pool } from "pg";
+
+declare global {
+  // eslint-disable-next-line no-var
+  var attendancePool: Pool | undefined;
+  // eslint-disable-next-line no-var
+  var attendanceSchema: Promise<void> | undefined;
+}
+
+export const pool =
+  globalThis.attendancePool ??
+  new Pool({
+    connectionString: process.env.DATABASE_URL,
+    max: 10,
+    connectionTimeoutMillis: 10_000,
+    idleTimeoutMillis: 30_000,
+    ssl:
+      process.env.PGSSL === "true"
+        ? { rejectUnauthorized: true }
+        : undefined,
+  });
+
+pool.on("error", (error: Error) => {
+  console.error("Unexpected PostgreSQL pool error:", error);
+});
+
+if (process.env.NODE_ENV !== "production") {
+  globalThis.attendancePool = pool;
+}
+
+const schema = `
+  CREATE TABLE IF NOT EXISTS users (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    office TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'pegawai')),
+    status TEXT NOT NULL CHECK (status IN ('PENDING', 'ACTIVE', 'REJECTED', 'INACTIVE')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TIMESTAMPTZ NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS attendance_sessions (
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    attendance_date DATE NOT NULL,
+    check_in_at TIMESTAMPTZ NOT NULL,
+    check_out_at TIMESTAMPTZ,
+    PRIMARY KEY (user_id, attendance_date)
+  );
+  CREATE TABLE IF NOT EXISTS attendance_records (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    attendance_date DATE NOT NULL,
+    type TEXT NOT NULL CHECK (type IN ('CHECK_IN', 'CHECK_OUT')),
+    recorded_at TIMESTAMPTZ NOT NULL,
+    latitude DOUBLE PRECISION NOT NULL,
+    longitude DOUBLE PRECISION NOT NULL,
+    accuracy DOUBLE PRECISION NOT NULL,
+    altitude DOUBLE PRECISION NOT NULL DEFAULT 0,
+    heading DOUBLE PRECISION,
+    address TEXT NOT NULL DEFAULT '',
+    image_data TEXT NOT NULL,
+    has_permit BOOLEAN NOT NULL DEFAULT FALSE,
+    late_minutes INTEGER,
+    early_leave_minutes INTEGER,
+    status_label TEXT NOT NULL,
+    UNIQUE (user_id, attendance_date, type)
+  );
+  CREATE TABLE IF NOT EXISTS leave_requests (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    reason TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    start_date DATE NOT NULL,
+    end_date DATE NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    attachment_name TEXT,
+    attachment_mime_type TEXT,
+    attachment_data TEXT,
+    status TEXT NOT NULL DEFAULT 'PENDING'
+      CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
+    CHECK (end_date >= start_date)
+  );
+  CREATE TABLE IF NOT EXISTS location_traces (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    recorded_at TIMESTAMPTZ NOT NULL,
+    latitude DOUBLE PRECISION NOT NULL,
+    longitude DOUBLE PRECISION NOT NULL,
+    accuracy DOUBLE PRECISION NOT NULL,
+    address TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX IF NOT EXISTS idx_sessions_user_expiry
+    ON sessions(user_id, expires_at);
+  CREATE INDEX IF NOT EXISTS idx_attendance_records_date
+    ON attendance_records(attendance_date, user_id);
+  CREATE INDEX IF NOT EXISTS idx_leave_requests_dates
+    ON leave_requests(start_date, end_date, status);
+  CREATE INDEX IF NOT EXISTS idx_location_traces_user_time
+    ON location_traces(user_id, recorded_at);
+`;
+
+export async function ensureSchema() {
+  if (!process.env.DATABASE_URL) {
+    throw new Error("DATABASE_URL belum diatur.");
+  }
+  if (!globalThis.attendanceSchema) {
+    globalThis.attendanceSchema = (async () => {
+      await pool.query(schema);
+      const email = process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase();
+      const password = process.env.BOOTSTRAP_ADMIN_PASSWORD;
+      if (!email && !password) return;
+      if (!email || !password) {
+        throw new Error(
+          "BOOTSTRAP_ADMIN_EMAIL dan BOOTSTRAP_ADMIN_PASSWORD harus diisi bersama.",
+        );
+      }
+      const emailPattern = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+      const passwordPattern =
+        /^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{12,128}$/;
+      if (!emailPattern.test(email)) {
+        throw new Error("BOOTSTRAP_ADMIN_EMAIL bukan alamat email yang valid.");
+      }
+      if (!passwordPattern.test(password)) {
+        throw new Error(
+          "BOOTSTRAP_ADMIN_PASSWORD harus 12-128 karakter dan berisi huruf besar, huruf kecil, angka, serta simbol.",
+        );
+      }
+      const existing = await pool.query(
+        "SELECT role FROM users WHERE email = $1",
+        [email],
+      );
+      if (existing.rowCount) {
+        if (existing.rows[0].role !== "admin") {
+          throw new Error(
+            "Email bootstrap admin sudah dipakai akun non-admin.",
+          );
+        }
+        return;
+      }
+      const { hashPassword } = await import("./security");
+      const passwordHash = await hashPassword(password);
+      await pool.query(
+        `INSERT INTO users (name, email, office, password_hash, role, status)
+         VALUES ($1, $2, 'Administrasi', $3, 'admin', 'ACTIVE')
+         ON CONFLICT (email) DO NOTHING`,
+        [
+          process.env.BOOTSTRAP_ADMIN_NAME?.trim() || "Administrator",
+          email,
+          passwordHash,
+        ],
+      );
+    })().catch((error: unknown) => {
+      globalThis.attendanceSchema = undefined;
+      throw error;
+    });
+  }
+  await globalThis.attendanceSchema;
+}

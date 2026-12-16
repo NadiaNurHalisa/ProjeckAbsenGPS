@@ -1,62 +1,70 @@
 # Absensi Foto GPS
 
-## Login, Akun, dan Persetujuan
+Versi hosting yang baru adalah aplikasi web **Next.js** dengan API di aplikasi yang sama dan database **PostgreSQL**. Browser mengirim request ke `/api/...` pada domain website yang sama; tidak ada URL `localhost:5000` yang ditanam di aplikasi produksi. Flutter dan Flask lama tidak diperlukan untuk menjalankan versi Next.js ini.
 
-Login dan data akun sekarang menggunakan Flask API dengan SQLite di server, bukan akun lokal yang tersimpan di browser/perangkat. Akun lokal dari versi lama tidak dimigrasikan otomatis; siapkan admin bootstrap dan daftarkan/buat ulang akun pada backend. Pegawai mendaftar dengan nama, email, Kantor Kas, dan password. Akun berstatus `PENDING` sampai admin menyetujui dari menu **Permintaan**. Admin dapat membuat akun pegawai aktif dari menu **Pegawai**.
+## Jalankan Next.js secara lokal
 
-Password harus 12-128 karakter dan berisi huruf besar, huruf kecil, angka, serta simbol. Server menyimpan hash password menggunakan Werkzeug `scrypt`; aplikasi menyimpan token sesi pada secure storage perangkat/browser dan mencabut token saat logout.
+Persyaratan: Node.js 20.9 atau lebih baru dan PostgreSQL 14 atau lebih baru.
 
-## Menjalankan Backend Lokal
-
-Gunakan Python 3.9 atau lebih baru. Dari PowerShell di folder proyek:
-
-```powershell
-py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-$env:BOOTSTRAP_ADMIN_EMAIL = "admin@example.com"
-$env:BOOTSTRAP_ADMIN_PASSWORD = "Ganti-Dengan-Password-Unik-12!"
-.\.venv\Scripts\python.exe app.py
-```
-
-Ganti email dan password contoh dengan nilai rahasia milik admin. Jangan menaruh password admin di source code atau commit. Admin dibuat saat startup pertama jika email tersebut belum ada; password seed wajib memenuhi kebijakan password. Akun admin yang sudah ada tidak diubah otomatis pada startup berikutnya.
-
-SQLite tersimpan di `data/attendance.db` secara default. Lokasi database dapat diganti melalui `DATABASE_PATH`. Jalankan `python -m unittest discover -s server_tests -v` untuk tes endpoint.
-
-## Deploy Backend HTTPS di Render
-
-Konfigurasi Render ada di [render.yaml](./render.yaml). Workspace ini belum terhubung ke GitHub dan belum memiliki alamat publik, jadi file konfigurasi belum membuat server online dengan sendirinya. Render perlu mengakses repository GitHub/GitLab yang berisi proyek ini.
-
-1. Unggah/sinkronkan proyek ke repository GitHub privat, lalu buat akun Render dan hubungkan repository tersebut.
-2. Di Render pilih **New > Blueprint**, pilih repository, lalu tinjau konfigurasi `render.yaml`.
-3. Isi `BOOTSTRAP_ADMIN_EMAIL` dan `BOOTSTRAP_ADMIN_PASSWORD` saat diminta. Gunakan password acak unik yang memenuhi kebijakan password dan simpan dengan aman.
-4. Deploy service `absensi-gps-api`. Setelah status **Live**, buka `https://<nama-service>.onrender.com/api/health`; hasilnya harus `{"status":"ok"}`. Alamat dasar API adalah alamat tersebut ditambah `/api`.
-5. Untuk aplikasi Android/Web, gunakan URL yang benar-benar diberikan Render:
+1. Buat database PostgreSQL lokal bernama `absensi_gps`.
+2. Dari PowerShell, masuk ke folder `next-app`, salin `.env.example` menjadi `.env.local`, lalu sesuaikan `DATABASE_URL` dan rahasia bootstrap admin:
 
 ```powershell
-flutter run --dart-define=API_BASE_URL=https://<nama-service>.onrender.com/api
-flutter build web --release --dart-define=API_BASE_URL=https://<nama-service>.onrender.com/api
+cd next-app
+Copy-Item .env.example .env.local
 ```
 
-Bangun ulang APK Android dengan argumen `--dart-define` yang sama. Pada produksi, jika Flutter Web memakai domain tersendiri, ubah `CORS_ORIGINS` di Render menjadi origin Web yang persis (misalnya `https://absensi.example.com`, tanpa `/api`) lalu redeploy backend.
-
-**Catatan biaya dan penyimpanan:** blueprint memasang persistent disk 1 GB untuk SQLite. Render menyatakan persistent disk hanya tersedia untuk web service berbayar; tanpa disk, data SQLite dapat hilang saat restart/deploy. Disk ini hanya dapat dipakai satu instance, sehingga konfigurasi sengaja memakai satu worker. Periksa harga yang tampil di Render sebelum menyetujui pembuatan resource. Blueprint tidak menjalankan deployment atau membuat tagihan dengan sendirinya.
-
-## Menjalankan Flutter
-
-- Flutter Web lokal memakai `http://localhost:5000/api` secara default.
-- Android emulator memakai `http://10.0.2.2:5000/api` secara default.
-- Perangkat Android fisik dan deployment harus memakai URL API yang dapat dijangkau. Untuk deployment gunakan HTTPS:
+Jangan gunakan contoh password apa adanya.
+3. Jalankan:
 
 ```powershell
-flutter run --dart-define=API_BASE_URL=https://api.example.com/api
+cd next-app
+npm install
+npm run dev
 ```
 
-Set `CORS_ORIGINS` di server ke origin Web yang diizinkan. Server Flask bawaan ditujukan untuk pengembangan; gunakan WSGI server dan HTTPS untuk deployment, serta simpan file SQLite pada storage persisten.
+Buka `http://localhost:3000`. Endpoint `http://localhost:3000/api/health` harus mengembalikan `{"status":"ok","database":"connected"}`. Login, pendaftaran, absensi, foto, pengajuan izin, akun, dan jejak lokasi semuanya memakai API pada origin website yang sama.
 
-## Pantauan Lokasi
+Admin bootstrap dibuat otomatis pada koneksi pertama jika email belum ada. Isi `BOOTSTRAP_ADMIN_EMAIL` dan `BOOTSTRAP_ADMIN_PASSWORD` bersama-sama. Password wajib 12–128 karakter dengan huruf besar, huruf kecil, angka, dan simbol. Jangan commit `.env.local` atau mengirim kredensial database ke siapa pun.
 
-Setelah sesi Check In tersinkron ke server, aplikasi mengirim koordinat tiap 10 menit pada jam kerja WIB (`07:30–16:30`). Check Out menutup sesi di server dan menghentikan pengiriman. Server memvalidasi token, sesi kerja aktif, jam rekaman, rentang koordinat, dan batas interval. Hanya admin dapat membaca jejak melalui menu **Lokasi**, dengan filter tanggal/pegawai dan tautan Google Maps.
+## Build dan hosting
 
-Di Android, pelacakan latar belakang memerlukan izin lokasi **Setiap saat** dan notifikasi aktif. Notifikasi permanen menunjukkan pelacakan sedang berjalan. Pelacakan tidak dapat dijamin setelah pengguna melakukan force-stop, perangkat dimatikan, atau sistem operasi menghentikan proses. Optimasi baterai perangkat juga dapat menunda pembaruan. Di Web, secure storage dan lokasi memerlukan konteks aman (HTTPS atau `localhost`); lokasi hanya dapat diambil saat tab aktif dan browser tidak menjamin pelacakan ketika tab ditutup atau ditangguhkan.
+Deploy direktori `next-app` sebagai aplikasi Node.js (bukan sebagai Flutter Web/static export). Build dan start:
 
-Koordinat merupakan data pribadi dan disimpan pada database backend. Akses riwayat dibatasi untuk admin; database saat ini tidak menghapus data otomatis, sehingga kebijakan retensi dan backup perlu ditetapkan sebelum penggunaan produksi.
+```powershell
+npm run build
+npm run start
+```
+
+Variabel wajib di hosting:
+
+- `DATABASE_URL`: connection string PostgreSQL milik hosting.
+- `BOOTSTRAP_ADMIN_EMAIL`
+- `BOOTSTRAP_ADMIN_PASSWORD`
+- `BOOTSTRAP_ADMIN_NAME` (opsional)
+
+Blueprint [render.yaml](./render.yaml) menyiapkan service Next.js dan PostgreSQL Render. Tinjau harga paket web service dan PostgreSQL pada Render sebelum membuat resource; deploy dapat menimbulkan biaya. Setelah deploy, cek `https://<domain-anda>/api/health`. Gunakan HTTPS agar browser mengizinkan kamera dan GPS.
+
+## Fitur web
+
+- Login, pendaftaran akun pegawai dan persetujuan admin.
+- Check In / Check Out dengan foto kamera, watermark waktu dan koordinat, serta validasi GPS oleh browser.
+- Penyimpanan foto absensi, data pengguna, pengajuan izin, dan jejak lokasi pada PostgreSQL.
+- Rekap admin, pengelolaan pegawai, persetujuan izin, dan tautan lokasi ke Google Maps.
+- Sesi login memakai cookie `HttpOnly`, `SameSite=Lax`; browser tidak perlu menyimpan token API.
+
+Browser harus mengizinkan kamera dan lokasi. Pelacakan lokasi browser hanya dapat berjalan ketika halaman aktif; browser tidak menjamin pelacakan saat tab ditutup atau ditangguhkan.
+
+## Batasan kamera dan GPS di browser
+
+- Kamera browser memerlukan izin pengguna dan secure context: HTTPS saat hosting, atau `localhost` saat pengembangan. Ketersediaan kamera belakang/depan bergantung pada perangkat dan browser.
+- Lokasi memakai Geolocation API browser. Sumber dan akurasinya bergantung pada perangkat, izin, Wi-Fi/jaringan, dan browser; koordinat tidak selalu berasal dari chip GPS.
+- Browser tidak menyediakan deteksi mock-location yang andal seperti Android native. Koordinat browser dapat dipalsukan melalui pengaturan pengembang atau ekstensi; validasi server hanya memeriksa format, rentang, waktu, dan sesi, bukan membuktikan perangkat benar-benar berada di lokasi tersebut. Jangan jadikan lokasi browser sebagai satu-satunya kontrol anti-kecurangan.
+- Versi Next.js saat ini belum menggunakan sensor kompas. Data kompas tidak tersedia pada semua browser/perangkat dan izin sensor dapat berbeda-beda.
+- Foto dan data absensi pada versi ini dikirim ke API dan PostgreSQL, bukan disimpan di `sqflite` atau hanya di penyimpanan lokal browser.
+
+## Perhatian data dan backend lama
+
+Skema PostgreSQL dibuat otomatis saat API pertama kali dipanggil. Data SQLite di `data/attendance.db` dan data lokal browser **tidak dimigrasikan otomatis**; backup dan rencana migrasi diperlukan sebelum mengganti sistem yang sudah dipakai. Foto absensi dan lampiran izin saat ini disimpan sebagai data base64 di PostgreSQL, jadi siapkan kapasitas database/backup yang sesuai.
+
+`app.py`, direktori Flutter, dan skrip backend lama masih tersimpan sebagai arsip sumber proyek, tetapi tidak dipakai oleh deployment Next.js. Jalankan hanya aplikasi dari `next-app` untuk versi web ini.

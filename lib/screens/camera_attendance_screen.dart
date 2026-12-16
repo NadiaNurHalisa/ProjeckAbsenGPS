@@ -13,9 +13,12 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/attendance_record.dart';
+import '../models/office_unit.dart';
+import '../services/attendance_api_service.dart';
 import '../services/database_service.dart';
 import '../services/attendance_status_service.dart';
 import '../services/location_service.dart';
+import '../services/geofence_service.dart';
 import '../services/web_attendance_service.dart';
 import '../widgets/gps_watermark_overlay.dart';
 
@@ -23,12 +26,18 @@ class CameraAttendanceScreen extends StatefulWidget {
   final String attendanceType; // 'CHECK_IN' atau 'CHECK_OUT'
   final String employeeId;
   final String employeeName;
+  final String accessToken;
+  final OfficeUnit unit;
+  final LocationDataResult initialLocation;
 
   const CameraAttendanceScreen({
     super.key,
     required this.attendanceType,
     required this.employeeId,
     required this.employeeName,
+    required this.accessToken,
+    required this.unit,
+    required this.initialLocation,
   });
 
   @override
@@ -48,10 +57,13 @@ class _CameraAttendanceScreenState extends State<CameraAttendanceScreen> {
   String _dateText = '';
   String _timeText = '';
   String? _captureStatusLabel;
+  int? _captureStatusCode;
   bool _isInitializing = true;
   bool _isCapturing = false;
   File? _capturedRawFile;
   Uint8List? _capturedRawBytes;
+  AttendanceRecord? _pendingRecord;
+  Uint8List? _pendingWatermarkedBytes;
   String? _errorMessage;
 
   final GlobalKey _repaintBoundaryKey = GlobalKey();
@@ -107,8 +119,34 @@ class _CameraAttendanceScreenState extends State<CameraAttendanceScreen> {
     }
   }
 
+  bool get _hasSecureCameraOrigin {
+    if (!kIsWeb) return true;
+    final uri = Uri.base;
+    final host = uri.host.toLowerCase();
+    return uri.scheme == 'https' ||
+        host == 'localhost' ||
+        host.endsWith('.localhost') ||
+        host == '127.0.0.1' ||
+        host == '::1';
+  }
+
   Future<void> _initAllSensors() async {
     try {
+      if (!_hasSecureCameraOrigin) {
+        throw Exception(
+          'Kamera Web memerlukan HTTPS. Alamat HTTP melalui IP jaringan '
+          'tidak diizinkan browser. Gunakan HTTPS dengan sertifikat tepercaya, '
+          'atau buka http://localhost:5000 pada komputer server.',
+        );
+      }
+
+      final validationError = GeofenceService.validate(
+        location: widget.initialLocation,
+        unit: widget.unit,
+      );
+      if (validationError != null) throw StateError(validationError);
+      _locationData = widget.initialLocation;
+
       // 1. Inisialisasi Kamera
       _cameras = await availableCameras();
       if (_cameras.isEmpty) {
@@ -125,11 +163,8 @@ class _CameraAttendanceScreenState extends State<CameraAttendanceScreen> {
         }
       });
 
-      // 3. Ambil Koordinat GPS & Reverse Geocoding
-      final loc = await LocationService.getCurrentLocationDetails();
       if (mounted) {
         setState(() {
-          _locationData = loc;
           _isInitializing = false;
         });
       }
@@ -153,11 +188,13 @@ class _CameraAttendanceScreenState extends State<CameraAttendanceScreen> {
       enableAudio: false,
     );
     await controller.initialize();
-    if (mounted) {
-      setState(() {
-        _cameraController = controller;
-      });
+    if (!mounted) {
+      await controller.dispose();
+      return;
     }
+    setState(() {
+      _cameraController = controller;
+    });
   }
 
   Future<void> _switchCamera() async {
@@ -179,11 +216,14 @@ class _CameraAttendanceScreenState extends State<CameraAttendanceScreen> {
     setState(() => _isCapturing = true);
 
     try {
-      if (!kIsWeb) {
-        final freshLocation = await LocationService.getCurrentLocationDetails();
-        if (!mounted) return;
-        setState(() => _locationData = freshLocation);
-      }
+      final freshLocation = await LocationService.getCurrentLocationDetails();
+      final locationError = GeofenceService.validate(
+        location: freshLocation,
+        unit: widget.unit,
+      );
+      if (locationError != null) throw StateError(locationError);
+      if (!mounted) return;
+      setState(() => _locationData = freshLocation);
 
       final captureTimestamp = DateTime.now();
       final captureTimeWib = _toJakartaTime(captureTimestamp);
@@ -200,6 +240,7 @@ class _CameraAttendanceScreenState extends State<CameraAttendanceScreen> {
       if (!mounted) return;
       setState(() {
         _captureStatusLabel = attendanceStatus.statusLabel;
+        _captureStatusCode = attendanceStatus.statusCode;
         _dateText = _formatDate(captureTimeWib);
         _timeText = DateFormat('HH:mm').format(captureTimeWib);
       });
@@ -256,9 +297,79 @@ class _CameraAttendanceScreenState extends State<CameraAttendanceScreen> {
         lateMinutes: attendanceStatus.lateMinutes,
         earlyLeaveMinutes: attendanceStatus.earlyLeaveMinutes,
         statusLabel: attendanceStatus.statusLabel,
+        statusCode: attendanceStatus.statusCode,
+        validity: 'VALID',
         imagePath:
             kIsWeb ? 'data:image/png;base64,${base64Encode(pngBytes)}' : '',
       );
+
+      setState(() {
+        _pendingRecord = record;
+        _pendingWatermarkedBytes = pngBytes;
+        _isCapturing = false;
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _capturedRawFile = null;
+          _capturedRawBytes = null;
+          _captureStatusLabel = null;
+          _captureStatusCode = null;
+          _pendingRecord = null;
+          _pendingWatermarkedBytes = null;
+          _isCapturing = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal mengambil foto: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _discardPendingPhoto() async {
+    if (_pendingRecord == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Buang hasil foto?'),
+        content: const Text(
+          'Foto ini belum disimpan. Hapus foto dan kembali tanpa mencatat absensi?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Batal'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            style: TextButton.styleFrom(foregroundColor: Colors.red),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    Navigator.pop(context, false);
+  }
+
+  Future<void> _submitPendingAttendance() async {
+    final record = _pendingRecord;
+    final pngBytes = _pendingWatermarkedBytes;
+    if (record == null || pngBytes == null || _isCapturing) return;
+
+    setState(() => _isCapturing = true);
+    try {
+      final imageData = 'data:image/png;base64,${base64Encode(pngBytes)}';
+      final response = await AttendanceApiService.submit(
+        accessToken: widget.accessToken,
+        record: record,
+        imageData: imageData,
+      );
+      if (response['status'] != 'success' || response['validity'] != 'VALID') {
+        throw const FormatException(
+          'Server tidak mengonfirmasi absensi sebagai VALID.',
+        );
+      }
 
       if (kIsWeb) {
         await WebAttendanceService.insertRecord(record);
@@ -275,15 +386,12 @@ class _CameraAttendanceScreenState extends State<CameraAttendanceScreen> {
         return;
       }
 
-      // 3. Simpan ke direktori dokumen aplikasi
       final directory = await getApplicationDocumentsDirectory();
       final fileName =
           'ABSEN_${widget.attendanceType}_${DateTime.now().millisecondsSinceEpoch}.png';
       final savedPath = p.join(directory.path, fileName);
-      final savedFile = File(savedPath);
-      await savedFile.writeAsBytes(pngBytes);
+      await File(savedPath).writeAsBytes(pngBytes);
 
-      // 4. Simpan ke SQLite Riwayat Absensi
       final androidRecord = AttendanceRecord(
         type: record.type,
         timestamp: record.timestamp,
@@ -301,9 +409,10 @@ class _CameraAttendanceScreenState extends State<CameraAttendanceScreen> {
         lateMinutes: record.lateMinutes,
         earlyLeaveMinutes: record.earlyLeaveMinutes,
         statusLabel: record.statusLabel,
+        statusCode: record.statusCode,
+        validity: record.validity,
         imagePath: savedPath,
       );
-
       await DatabaseService.instance.insertRecord(androidRecord);
 
       if (!mounted) return;
@@ -316,18 +425,12 @@ class _CameraAttendanceScreenState extends State<CameraAttendanceScreen> {
         ),
       );
       Navigator.pop(context, true);
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _capturedRawFile = null;
-          _capturedRawBytes = null;
-          _captureStatusLabel = null;
-          _isCapturing = false;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Gagal mengambil foto: $e')),
-        );
-      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _isCapturing = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menyimpan absensi: $error')),
+      );
     }
   }
 
@@ -356,10 +459,25 @@ class _CameraAttendanceScreenState extends State<CameraAttendanceScreen> {
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'Perbarui GPS',
-            onPressed: () async {
-              final loc = await LocationService.getCurrentLocationDetails();
-              setState(() => _locationData = loc);
-            },
+            onPressed: _isCapturing || _pendingRecord != null
+                ? null
+                : () async {
+                    try {
+                      final location =
+                          await LocationService.getCurrentLocationDetails();
+                      final error = GeofenceService.validate(
+                        location: location,
+                        unit: widget.unit,
+                      );
+                      if (error != null) throw StateError(error);
+                      if (mounted) setState(() => _locationData = location);
+                    } catch (error) {
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('$error')),
+                      );
+                    }
+                  },
           ),
         ],
       ),
@@ -407,7 +525,12 @@ class _CameraAttendanceScreenState extends State<CameraAttendanceScreen> {
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
-                              if (_capturedRawBytes != null)
+                              if (_pendingWatermarkedBytes != null)
+                                Image.memory(
+                                  _pendingWatermarkedBytes!,
+                                  fit: BoxFit.cover,
+                                )
+                              else if (_capturedRawBytes != null)
                                 Image.memory(_capturedRawBytes!,
                                     fit: BoxFit.cover)
                               else if (_capturedRawFile != null)
@@ -423,16 +546,18 @@ class _CameraAttendanceScreenState extends State<CameraAttendanceScreen> {
                                 ),
 
                               // Overlay Telemetry GPS Real-Time
-                              GpsWatermarkOverlay(
-                                location: _locationData,
-                                heading: _compassHeading,
-                                dateText: _dateText,
-                                timeText: _timeText,
-                                attendanceType: widget.attendanceType,
-                                employeeId: widget.employeeId,
-                                employeeName: widget.employeeName,
-                                statusLabel: _captureStatusLabel,
-                              ),
+                              if (_pendingWatermarkedBytes == null)
+                                GpsWatermarkOverlay(
+                                  location: _locationData,
+                                  heading: _compassHeading,
+                                  dateText: _dateText,
+                                  timeText: _timeText,
+                                  attendanceType: widget.attendanceType,
+                                  employeeId: widget.employeeId,
+                                  employeeName: widget.employeeName,
+                                  statusLabel: _captureStatusLabel,
+                                  statusCode: _captureStatusCode,
+                                ),
                             ],
                           ),
                         ),
@@ -468,7 +593,9 @@ class _CameraAttendanceScreenState extends State<CameraAttendanceScreen> {
                           Text(
                             _locationData != null
                                 ? 'GPS Terkunci (Akurasi Â±${_locationData!.accuracy.toStringAsFixed(1)}m)'
-                                : 'Mengunci sinyal satelit GPS...',
+                                : kIsWeb
+                                    ? 'Mendeteksi lokasi melalui browser...'
+                                    : 'Mengunci sinyal satelit GPS...',
                             style: const TextStyle(
                               color: Colors.white70,
                               fontSize: 12,
@@ -504,72 +631,108 @@ class _CameraAttendanceScreenState extends State<CameraAttendanceScreen> {
                         ],
                       ),
                       const SizedBox(height: 16),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceAround,
-                        children: [
-                          // Tombol Ganti Kamera (Depan / Belakang)
-                          IconButton(
-                            onPressed: _isCapturing ? null : _switchCamera,
-                            icon: const Icon(
-                              Icons.cameraswitch_rounded,
-                              color: Colors.white,
-                              size: 30,
-                            ),
-                          ),
-
-                          // Tombol Shutter Utama
-                          GestureDetector(
-                            onTap: (_isCapturing || _isInitializing)
-                                ? null
-                                : _captureAndBurnWatermark,
-                            child: Container(
-                              width: 72,
-                              height: 72,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: const Color(0xFFFF9800),
-                                  width: 4,
+                      if (_pendingRecord != null)
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed:
+                                    _isCapturing ? null : _discardPendingPhoto,
+                                icon: const Icon(Icons.delete_outline),
+                                label: const Text('Hapus'),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: Colors.white,
+                                  side: const BorderSide(color: Colors.white54),
                                 ),
                               ),
-                              padding: const EdgeInsets.all(5),
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  color: _isCapturing
-                                      ? Colors.grey
-                                      : const Color(0xFFFF9800),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: _isCapturing
-                                    ? const Padding(
-                                        padding: EdgeInsets.all(16),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                onPressed: _isCapturing
+                                    ? null
+                                    : _submitPendingAttendance,
+                                icon: _isCapturing
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
                                         child: CircularProgressIndicator(
+                                          strokeWidth: 2,
                                           color: Colors.white,
-                                          strokeWidth: 2.5,
                                         ),
                                       )
-                                    : const Icon(
-                                        Icons.camera_alt_rounded,
-                                        color: Colors.white,
-                                        size: 32,
-                                      ),
+                                    : const Icon(Icons.cloud_upload_outlined),
+                                label: Text(
+                                  _isCapturing
+                                      ? 'Menyimpan...'
+                                      : 'Simpan Absen',
+                                ),
                               ),
                             ),
-                          ),
-
-                          // Tombol Batal
-                          IconButton(
-                            onPressed: _isCapturing
-                                ? null
-                                : () => Navigator.pop(context),
-                            icon: const Icon(
-                              Icons.close_rounded,
-                              color: Colors.white,
-                              size: 30,
+                          ],
+                        )
+                      else
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceAround,
+                          children: [
+                            IconButton(
+                              onPressed: _isCapturing ? null : _switchCamera,
+                              icon: const Icon(
+                                Icons.cameraswitch_rounded,
+                                color: Colors.white,
+                                size: 30,
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
+                            GestureDetector(
+                              onTap: (_isCapturing || _isInitializing)
+                                  ? null
+                                  : _captureAndBurnWatermark,
+                              child: Container(
+                                width: 72,
+                                height: 72,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: const Color(0xFFFF9800),
+                                    width: 4,
+                                  ),
+                                ),
+                                padding: const EdgeInsets.all(5),
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    color: _isCapturing
+                                        ? Colors.grey
+                                        : const Color(0xFFFF9800),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: _isCapturing
+                                      ? const Padding(
+                                          padding: EdgeInsets.all(16),
+                                          child: CircularProgressIndicator(
+                                            color: Colors.white,
+                                            strokeWidth: 2.5,
+                                          ),
+                                        )
+                                      : const Icon(
+                                          Icons.camera_alt_rounded,
+                                          color: Colors.white,
+                                          size: 32,
+                                        ),
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: _isCapturing
+                                  ? null
+                                  : () => Navigator.pop(context),
+                              icon: const Icon(
+                                Icons.close_rounded,
+                                color: Colors.white,
+                                size: 30,
+                              ),
+                            ),
+                          ],
+                        ),
                     ],
                   ),
                 ),

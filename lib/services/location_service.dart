@@ -62,7 +62,9 @@ class _ResolvedAddress {
 }
 
 class LocationService {
-  static Future<LocationDataResult> getCurrentLocationDetails() async {
+  static Future<LocationDataResult> getCurrentLocationDetails({
+    bool resolveAddress = true,
+  }) async {
     bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
       throw Exception('Layanan GPS tidak aktif. Harap aktifkan lokasi.');
@@ -92,10 +94,35 @@ class LocationService {
       );
     }
 
-    final address = await _resolveAddress(
-      position.latitude,
-      position.longitude,
-    );
+    final address = resolveAddress
+        ? await _resolveAddress(
+            position.latitude,
+            position.longitude,
+          ).timeout(
+            const Duration(seconds: 8),
+            onTimeout: () => const _ResolvedAddress(
+              shortTitle: 'Lokasi Terdeteksi',
+              fullAddress: 'Nama desa/kecamatan/kabupaten tidak tersedia',
+              village: '',
+              district: '',
+              regency: '',
+              province: '',
+              country: '',
+              postalCode: '',
+              road: '',
+            ),
+          )
+        : const _ResolvedAddress(
+            shortTitle: 'Lokasi Terdeteksi',
+            fullAddress: '',
+            village: '',
+            district: '',
+            regency: '',
+            province: '',
+            country: '',
+            postalCode: '',
+            road: '',
+          );
 
     return LocationDataResult(
       latitude: position.latitude,

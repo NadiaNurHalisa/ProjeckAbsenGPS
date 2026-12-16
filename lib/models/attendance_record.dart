@@ -13,10 +13,13 @@ class AttendanceRecord {
   final String imagePath;
   final String? employeeId;
   final String? employeeName;
+  final String? unitName;
   final bool? hasPermit;
   final int? lateMinutes;
   final int? earlyLeaveMinutes;
   final String? statusLabel;
+  final int? statusCode;
+  final String? validity;
 
   AttendanceRecord({
     this.id,
@@ -33,10 +36,13 @@ class AttendanceRecord {
     required this.imagePath,
     this.employeeId,
     this.employeeName,
+    this.unitName,
     this.hasPermit,
     this.lateMinutes,
     this.earlyLeaveMinutes,
     this.statusLabel,
+    this.statusCode,
+    this.validity,
   });
 
   Map<String, dynamic> toMap() {
@@ -55,10 +61,13 @@ class AttendanceRecord {
       'imagePath': imagePath,
       'employeeId': employeeId,
       'employeeName': employeeName,
+      'unitName': unitName,
       'hasPermit': hasPermit,
       'lateMinutes': lateMinutes,
       'earlyLeaveMinutes': earlyLeaveMinutes,
       'statusLabel': statusLabel,
+      'statusCode': statusCode,
+      'validity': validity,
     };
   }
 
@@ -79,6 +88,7 @@ class AttendanceRecord {
       imagePath: map['imagePath'] as String,
       employeeId: map['employeeId'] as String?,
       employeeName: map['employeeName'] as String?,
+      unitName: map['unitName'] as String?,
       hasPermit: map['hasPermit'] is bool
           ? map['hasPermit'] as bool
           : map['hasPermit'] != null
@@ -87,6 +97,8 @@ class AttendanceRecord {
       lateMinutes: map['lateMinutes'] as int?,
       earlyLeaveMinutes: map['earlyLeaveMinutes'] as int?,
       statusLabel: map['statusLabel'] as String?,
+      statusCode: (map['statusCode'] as num?)?.toInt(),
+      validity: map['validity'] as String?,
     );
   }
 }

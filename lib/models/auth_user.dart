@@ -7,6 +7,7 @@ class AuthUser {
   final String status;
   final String serverId;
   final String accessToken;
+  final String unitCode;
 
   const AuthUser({
     required this.username,
@@ -17,15 +18,18 @@ class AuthUser {
     this.status = 'ACTIVE',
     this.serverId = '',
     this.accessToken = '',
+    this.unitCode = '',
   });
 
   factory AuthUser.fromApi(
     Map<String, dynamic> json, {
     String accessToken = '',
   }) {
-    final email = json['email'] as String? ?? '';
+    final employeeId =
+        json['employeeId'] as String? ?? json['email'] as String? ?? '';
+    final email = json['email'] as String? ?? employeeId;
     return AuthUser(
-      username: email,
+      username: employeeId,
       name: json['name'] as String? ?? '',
       role: json['role'] as String? ?? 'pegawai',
       division: json['office'] as String? ?? '-',
@@ -33,6 +37,7 @@ class AuthUser {
       status: json['status'] as String? ?? 'ACTIVE',
       serverId: '${json['id'] ?? ''}',
       accessToken: accessToken,
+      unitCode: json['unitCode'] as String? ?? '',
     );
   }
 }

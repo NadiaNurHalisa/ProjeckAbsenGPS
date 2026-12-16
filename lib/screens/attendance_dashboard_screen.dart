@@ -7,8 +7,12 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../models/attendance_record.dart';
+import '../services/attendance_api_service.dart';
 import '../services/database_service.dart';
 import '../services/attendance_status_service.dart';
+import '../services/auth_service.dart';
+import '../services/geofence_service.dart';
+import '../services/location_service.dart';
 import '../services/location_trail_service.dart';
 import '../services/web_attendance_service.dart';
 import '../services/web_download.dart';
@@ -20,6 +24,7 @@ class AttendanceDashboardScreen extends StatefulWidget {
   final String divisionName;
   final String employeeId;
   final String accessToken;
+  final String unitCode;
   final VoidCallback? onLogout;
 
   const AttendanceDashboardScreen({
@@ -28,6 +33,7 @@ class AttendanceDashboardScreen extends StatefulWidget {
     this.divisionName = 'Field Visit & Operasional',
     this.employeeId = '',
     this.accessToken = '',
+    this.unitCode = '',
     this.onLogout,
   });
 
@@ -39,6 +45,7 @@ class AttendanceDashboardScreen extends StatefulWidget {
 class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen>
     with WidgetsBindingObserver {
   List<AttendanceRecord> _records = [];
+  final Map<int, Future<String>> _attendancePhotoLookups = {};
   AttendanceRecord? _todayCheckIn;
   AttendanceRecord? _todayCheckOut;
   final ValueNotifier<DateTime> _currentDateTime =
@@ -63,59 +70,79 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen>
   }
 
   Future<void> _loadAttendanceData() async {
-    final todayLabel = DateFormat('EEEE, dd MMMM yyyy').format(DateTime.now());
-    final all = kIsWeb
-        ? await WebAttendanceService.getAllRecords()
-        : await DatabaseService.instance.getAllRecords();
-    final checkIn = kIsWeb
-        ? await WebAttendanceService.getTodayRecordByType(
-            'CHECK_IN', todayLabel)
-        : await DatabaseService.instance
-            .getTodayRecordByType('CHECK_IN', todayLabel);
-    final checkOut = kIsWeb
-        ? await WebAttendanceService.getTodayRecordByType(
-            'CHECK_OUT', todayLabel)
-        : await DatabaseService.instance
-            .getTodayRecordByType('CHECK_OUT', todayLabel);
+    try {
+      final jakartaNow = DateTime.now().toUtc().add(const Duration(hours: 7));
+      final todayLabel = DateFormat('EEEE, dd MMMM yyyy').format(jakartaNow);
+      final all = widget.accessToken.isNotEmpty
+          ? await AttendanceApiService.getRecords(
+              accessToken: widget.accessToken,
+            )
+          : kIsWeb
+              ? await WebAttendanceService.getAllRecords()
+              : await DatabaseService.instance.getAllRecords();
+      final checkIn = widget.accessToken.isNotEmpty
+          ? null
+          : kIsWeb
+              ? await WebAttendanceService.getTodayRecordByType(
+                  'CHECK_IN', todayLabel)
+              : await DatabaseService.instance
+                  .getTodayRecordByType('CHECK_IN', todayLabel);
+      final checkOut = widget.accessToken.isNotEmpty
+          ? null
+          : kIsWeb
+              ? await WebAttendanceService.getTodayRecordByType(
+                  'CHECK_OUT', todayLabel)
+              : await DatabaseService.instance
+                  .getTodayRecordByType('CHECK_OUT', todayLabel);
 
-    final personalRecords = widget.employeeId.isEmpty
-        ? all
-        : all
-            .where((record) =>
-                record.employeeId == null ||
-                record.employeeId == widget.employeeId)
-            .toList();
-    final personalCheckIn =
-        personalRecords.cast<AttendanceRecord?>().firstWhere(
-              (record) =>
-                  record?.type == 'CHECK_IN' && record?.dateLabel == todayLabel,
-              orElse: () => null,
-            );
-    final personalCheckOut = personalRecords
-        .cast<AttendanceRecord?>()
-        .firstWhere(
-          (record) =>
-              record?.type == 'CHECK_OUT' && record?.dateLabel == todayLabel,
-          orElse: () => null,
-        );
+      final personalRecords =
+          widget.accessToken.isNotEmpty || widget.employeeId.isEmpty
+              ? all
+              : all
+                  .where((record) =>
+                      record.employeeId == null ||
+                      record.employeeId == widget.employeeId)
+                  .toList();
+      final personalCheckIn = personalRecords
+          .cast<AttendanceRecord?>()
+          .firstWhere(
+            (record) =>
+                record?.type == 'CHECK_IN' && record?.dateLabel == todayLabel,
+            orElse: () => null,
+          );
+      final personalCheckOut = personalRecords
+          .cast<AttendanceRecord?>()
+          .firstWhere(
+            (record) =>
+                record?.type == 'CHECK_OUT' && record?.dateLabel == todayLabel,
+            orElse: () => null,
+          );
 
-    if (mounted) {
-      setState(() {
-        _records = personalRecords;
-        _todayCheckIn = widget.employeeId.isEmpty ? checkIn : personalCheckIn;
-        _todayCheckOut =
-            widget.employeeId.isEmpty ? checkOut : personalCheckOut;
-      });
-      await _syncLocationTracking();
+      if (mounted) {
+        setState(() {
+          _records = personalRecords;
+          _todayCheckIn = widget.employeeId.isEmpty ? checkIn : personalCheckIn;
+          _todayCheckOut =
+              widget.employeeId.isEmpty ? checkOut : personalCheckOut;
+        });
+        await _syncLocationTracking();
+      }
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal memuat data absensi: $error')),
+      );
     }
   }
 
   Future<void> _syncLocationTracking() async {
     try {
-      final active = await LocationTrailService.synchronizeAttendanceSession(
+      if (widget.accessToken.isEmpty) {
+        await LocationTrailService.stop();
+        return;
+      }
+      final active = await LocationTrailService.isAttendanceSessionActive(
         accessToken: widget.accessToken,
-        hasLocalCheckIn: _todayCheckIn != null,
-        hasLocalCheckOut: _todayCheckOut != null,
       );
       if (!active) {
         await LocationTrailService.stop();
@@ -131,7 +158,7 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen>
           builder: (dialogContext) => AlertDialog(
             title: const Text('Pelacakan lokasi jam kerja'),
             content: const Text(
-              'Selama sesi Check In, lokasi perangkat direkam setiap 10 menit pada pukul 07:30–16:30 WIB dan dapat dilihat admin. Di Android, pelacakan latar belakang menampilkan notifikasi permanen. Check Out menghentikan pelacakan.',
+              'Setelah absensi masuk berhasil, lokasi perangkat direkam setiap 15 menit pada pukul 07:30–16:30 WIB dan dapat dilihat admin. Di Android, pelacakan latar belakang menampilkan notifikasi permanen. Absensi pulang menghentikan pelacakan.',
             ),
             actions: [
               TextButton(
@@ -190,18 +217,44 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen>
   }
 
   Future<void> _openCamera(String type) async {
-    final result = await Navigator.push<bool>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => CameraAttendanceScreen(
-          attendanceType: type,
-          employeeId: widget.employeeId,
-          employeeName: widget.employeeName,
+    try {
+      if (widget.unitCode.isEmpty) {
+        throw StateError('Akun belum memiliki unit penugasan.');
+      }
+      final units = await AuthService.getUnits();
+      final matchingUnits = units.where((item) => item.code == widget.unitCode);
+      if (matchingUnits.isEmpty) {
+        throw StateError('Unit penugasan tidak ditemukan di server.');
+      }
+      final unit = matchingUnits.first;
+      final location = await LocationService.getCurrentLocationDetails(
+        resolveAddress: false,
+      );
+      final validationError =
+          GeofenceService.validate(location: location, unit: unit);
+      if (validationError != null) throw StateError(validationError);
+      if (!mounted) return;
+      final result = await Navigator.push<bool>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => CameraAttendanceScreen(
+            attendanceType: type,
+            employeeId: widget.employeeId,
+            employeeName: widget.employeeName,
+            accessToken: widget.accessToken,
+            unit: unit,
+            initialLocation: location,
+          ),
         ),
-      ),
-    );
-    if (result == true) {
-      await _loadAttendanceData();
+      );
+      if (result == true) {
+        await _loadAttendanceData();
+      }
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('$error')),
+      );
     }
   }
 
@@ -215,16 +268,76 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen>
     );
   }
 
+  Future<void> _downloadAttendancePhoto(AttendanceRecord record) async {
+    try {
+      if (!record.imagePath.startsWith('data:image') && record.id == null) {
+        throw StateError('ID foto absensi tidak tersedia.');
+      }
+      final imageData = record.imagePath.startsWith('data:image')
+          ? record.imagePath
+          : await AttendanceApiService.getPhoto(
+              accessToken: widget.accessToken,
+              recordId: record.id!,
+            );
+      downloadWebImage(
+        imageData,
+        'ABSEN_${record.type}_${record.timestamp.replaceAll(RegExp(r'[^0-9]'), '')}.png',
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal mengunduh foto: $error')),
+      );
+    }
+  }
+
   Widget _attendanceImage(
     AttendanceRecord record, {
     double? width,
     double? height,
     BoxFit fit = BoxFit.cover,
   }) {
-    if (kIsWeb && record.imagePath.startsWith('data:image')) {
+    if (record.imagePath.startsWith('data:image')) {
       final commaIndex = record.imagePath.indexOf(',');
       final bytes = base64Decode(record.imagePath.substring(commaIndex + 1));
       return Image.memory(bytes, width: width, height: height, fit: fit);
+    }
+
+    if (record.imagePath.isEmpty &&
+        record.id != null &&
+        widget.accessToken.isNotEmpty) {
+      final future = _attendancePhotoLookups.putIfAbsent(
+        record.id!,
+        () => AttendanceApiService.getPhoto(
+          accessToken: widget.accessToken,
+          recordId: record.id!,
+        ),
+      );
+      return FutureBuilder<String>(
+        future: future,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Container(
+              width: width,
+              height: height,
+              color: Colors.grey.shade200,
+              child: const Icon(Icons.broken_image_outlined),
+            );
+          }
+          if (!snapshot.hasData) {
+            return SizedBox(
+              width: width,
+              height: height,
+              child: const Center(
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            );
+          }
+          final commaIndex = snapshot.data!.indexOf(',');
+          final bytes = base64Decode(snapshot.data!.substring(commaIndex + 1));
+          return Image.memory(bytes, width: width, height: height, fit: fit);
+        },
+      );
     }
 
     return Image.file(
@@ -243,19 +356,25 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen>
 
   Future<void> _deleteRecord(
       AttendanceRecord record, BuildContext dialogContext) async {
+    final deletesServerRecord = widget.accessToken.isNotEmpty;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (_) => AlertDialog(
+      builder: (confirmationContext) => AlertDialog(
         title: const Text('Hapus riwayat?'),
-        content: const Text(
-            'Foto dan data absensi ini akan dihapus permanen dari browser.'),
+        content: Text(
+          deletesServerRecord
+              ? record.type == 'CHECK_IN'
+                  ? 'Check In dan Check Out hari ini, foto, serta jejak lokasi akan dihapus permanen dari server agar Anda dapat mengulang absensi dari awal.'
+                  : 'Data dan foto Check Out akan dihapus permanen dari server. Check In tetap tercatat dan Anda dapat mengulang absensi pulang.'
+              : 'Foto dan data absensi ini akan dihapus permanen dari browser.',
+        ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => Navigator.pop(confirmationContext, false),
             child: const Text('Batal'),
           ),
           ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: () => Navigator.pop(confirmationContext, true),
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
             child: const Text('Hapus'),
           ),
@@ -264,12 +383,41 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen>
     );
 
     if (confirmed != true) return;
-    if (record.id != null) {
-      await WebAttendanceService.deleteRecord(record.id!);
-    }
-    if (mounted) {
+    try {
+      final recordId = record.id;
+      if (recordId == null) {
+        throw StateError('ID riwayat absensi tidak tersedia.');
+      }
+
+      final response = deletesServerRecord
+          ? await AttendanceApiService.deleteRecord(
+              accessToken: widget.accessToken,
+              recordId: recordId,
+            )
+          : null;
+      if (!deletesServerRecord) {
+        await WebAttendanceService.deleteRecord(recordId);
+      }
+      if (!mounted) return;
+
       Navigator.pop(dialogContext);
       await _loadAttendanceData();
+      if (!mounted) return;
+      final warning = response?['warning'];
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            warning is String && warning.isNotEmpty
+                ? warning
+                : 'Riwayat absensi berhasil dihapus.',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menghapus riwayat: $error')),
+      );
     }
   }
 
@@ -337,8 +485,9 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen>
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    AttendanceStatusService.calculateFromRecord(record)
-                        .statusLabel,
+                    'Status ${record.statusCode ?? '-'}: '
+                    '${AttendanceStatusService.calculateFromRecord(record).statusLabel} '
+                    '(${record.validity ?? 'VALID'})',
                     style: const TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
@@ -351,14 +500,12 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen>
                     children: [
                       if (kIsWeb)
                         TextButton.icon(
-                          onPressed: () => downloadWebImage(
-                            record.imagePath,
-                            'ABSEN_${record.type}_${record.timestamp.replaceAll(RegExp(r'[^0-9]'), '')}.png',
-                          ),
+                          onPressed: () => _downloadAttendancePhoto(record),
                           icon: const Icon(Icons.download_rounded),
                           label: const Text('Unduh'),
                         ),
-                      if (kIsWeb)
+                      if (widget.accessToken.isNotEmpty ||
+                          (kIsWeb && widget.accessToken.isEmpty))
                         TextButton.icon(
                           onPressed: () => _deleteRecord(record, context),
                           icon: const Icon(Icons.delete_outline,

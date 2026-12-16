@@ -20,7 +20,7 @@ class DatabaseService {
 
     return await openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -46,7 +46,9 @@ class DatabaseService {
         hasPermit INTEGER,
         lateMinutes INTEGER,
         earlyLeaveMinutes INTEGER,
-        statusLabel TEXT
+        statusLabel TEXT,
+        statusCode INTEGER,
+        validity TEXT
       )
     ''');
   }
@@ -62,6 +64,10 @@ class DatabaseService {
       await db.execute(
           'ALTER TABLE attendance ADD COLUMN earlyLeaveMinutes INTEGER');
       await db.execute('ALTER TABLE attendance ADD COLUMN statusLabel TEXT');
+    }
+    if (oldVersion < 4) {
+      await db.execute('ALTER TABLE attendance ADD COLUMN statusCode INTEGER');
+      await db.execute('ALTER TABLE attendance ADD COLUMN validity TEXT');
     }
   }
 

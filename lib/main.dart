@@ -5,6 +5,7 @@ import 'screens/admin_rekap_page.dart';
 import 'screens/attendance_dashboard_screen.dart';
 import 'screens/login_page.dart';
 import 'services/auth_service.dart';
+import 'services/location_trail_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -45,15 +46,14 @@ class _AuthGateState extends State<AuthGate> {
   @override
   void initState() {
     super.initState();
-    _restoreSession();
+    _prepareLogin();
   }
 
-  Future<void> _restoreSession() async {
+  Future<void> _prepareLogin() async {
     try {
-      final user = await AuthService.getSavedSession();
+      await AuthService.clearLocalSession();
       if (!mounted) return;
       setState(() {
-        _user = user;
         _loading = false;
         _restoreError = null;
       });
@@ -61,7 +61,7 @@ class _AuthGateState extends State<AuthGate> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _restoreError = 'Gagal memeriksa sesi ke server: $error';
+        _restoreError = 'Gagal menyiapkan halaman login: $error';
       });
     }
   }
@@ -69,9 +69,14 @@ class _AuthGateState extends State<AuthGate> {
   Future<void> _logout() async {
     Object? logoutError;
     try {
-      await AuthService.logout();
+      await LocationTrailService.stop();
     } catch (error) {
       logoutError = error;
+    }
+    try {
+      await AuthService.logout();
+    } catch (error) {
+      logoutError ??= error;
     }
     if (!mounted) return;
     setState(() => _user = null);
@@ -106,7 +111,7 @@ class _AuthGateState extends State<AuthGate> {
                       _loading = true;
                       _restoreError = null;
                     });
-                    _restoreSession();
+                    _prepareLogin();
                   },
                   child: const Text('Coba lagi'),
                 ),
@@ -134,6 +139,7 @@ class _AuthGateState extends State<AuthGate> {
       divisionName: _user!.division,
       employeeId: _user!.username,
       accessToken: _user!.accessToken,
+      unitCode: _user!.unitCode,
       onLogout: _logout,
     );
   }

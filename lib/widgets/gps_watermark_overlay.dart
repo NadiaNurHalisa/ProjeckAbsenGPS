@@ -10,6 +10,8 @@ class GpsWatermarkOverlay extends StatelessWidget {
   final String employeeId;
   final String employeeName;
   final String? statusLabel;
+  final int? statusCode;
+  final String validity;
 
   const GpsWatermarkOverlay({
     super.key,
@@ -21,6 +23,8 @@ class GpsWatermarkOverlay extends StatelessWidget {
     required this.employeeId,
     required this.employeeName,
     this.statusLabel,
+    this.statusCode,
+    this.validity = 'VALID',
   });
 
   @override
@@ -220,7 +224,7 @@ class GpsWatermarkOverlay extends StatelessWidget {
                         if (location != null) const SizedBox(height: 2),
                         if (statusLabel != null && statusLabel!.isNotEmpty)
                           Text(
-                            'Status: $statusLabel',
+                            'Status ${statusCode ?? '-'}: $statusLabel',
                             style: const TextStyle(
                               color: Colors.white,
                               fontSize: 8.5,
@@ -232,6 +236,20 @@ class GpsWatermarkOverlay extends StatelessWidget {
                           ),
                         if (statusLabel != null && statusLabel!.isNotEmpty)
                           const SizedBox(height: 2),
+                        Text(
+                          'Validitas: ${validity.toUpperCase()}',
+                          style: TextStyle(
+                            color: validity.toUpperCase() == 'VALID'
+                                ? Colors.lightGreenAccent
+                                : Colors.redAccent,
+                            fontSize: 8.5,
+                            height: 1.1,
+                            fontWeight: FontWeight.w800,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2),
                         Text(
                           '$dateText | GMT+07.00 / WIB',
                           style: const TextStyle(

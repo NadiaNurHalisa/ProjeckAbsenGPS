@@ -53,6 +53,7 @@ class AttendanceStatusService {
         return AttendanceStatus(
           hasPermit: hasPermit,
           statusLabel: 'Tepat Waktu',
+          statusCode: 10,
         );
       }
 
@@ -68,6 +69,7 @@ class AttendanceStatusService {
         hasPermit: hasPermit,
         lateMinutes: lateMinutes,
         statusLabel: 'Terlambat $lateMinutes menit - $category',
+        statusCode: 11,
       );
     }
 
@@ -75,6 +77,7 @@ class AttendanceStatusService {
       return AttendanceStatus(
         hasPermit: hasPermit,
         statusLabel: 'Sesuai Jam Pulang',
+        statusCode: 12,
       );
     }
 
@@ -83,6 +86,7 @@ class AttendanceStatusService {
       hasPermit: hasPermit,
       earlyLeaveMinutes: earlyMinutes,
       statusLabel: 'Pulang Lebih Awal $earlyMinutes menit',
+      statusCode: 13,
     );
   }
 
@@ -95,6 +99,7 @@ class AttendanceStatusService {
         lateMinutes: record.lateMinutes,
         earlyLeaveMinutes: record.earlyLeaveMinutes,
         statusLabel: record.statusLabel!,
+        statusCode: record.statusCode,
       );
     }
     final time = DateTime.tryParse(record.timestamp);
@@ -124,11 +129,13 @@ class AttendanceStatus {
   final int? lateMinutes;
   final int? earlyLeaveMinutes;
   final String statusLabel;
+  final int? statusCode;
 
   const AttendanceStatus({
     this.hasPermit,
     this.lateMinutes,
     this.earlyLeaveMinutes,
+    this.statusCode,
     required this.statusLabel,
   });
 }

@@ -35,6 +35,8 @@ class WebAttendanceService {
           lateMinutes: record.lateMinutes,
           earlyLeaveMinutes: record.earlyLeaveMinutes,
           statusLabel: record.statusLabel,
+          statusCode: record.statusCode,
+          validity: record.validity,
         ));
     await prefs.setString(
         _storageKey, jsonEncode(records.map((item) => item.toMap()).toList()));

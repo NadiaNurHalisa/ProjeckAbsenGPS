@@ -11,6 +11,7 @@ void main() {
 
     expect(status.statusLabel, 'Tepat Waktu');
     expect(status.lateMinutes, isNull);
+    expect(status.statusCode, 10);
   });
 
   test('check-in terlambat tanpa izin lebih dari 10 menit', () {
@@ -21,6 +22,7 @@ void main() {
     );
 
     expect(status.lateMinutes, 14);
+    expect(status.statusCode, 11);
     expect(
       status.statusLabel,
       'Terlambat 14 menit - Terlambat masuk kerja tanpa ijin lebih dari 10 menit',
@@ -50,6 +52,7 @@ void main() {
 
     expect(status.earlyLeaveMinutes, 15);
     expect(status.statusLabel, 'Pulang Lebih Awal 15 menit');
+    expect(status.statusCode, 13);
   });
 
   test('check-out pada atau setelah 16:30 tepat waktu', () {
@@ -60,5 +63,6 @@ void main() {
     );
 
     expect(status.statusLabel, 'Sesuai Jam Pulang');
+    expect(status.statusCode, 12);
   });
 }
