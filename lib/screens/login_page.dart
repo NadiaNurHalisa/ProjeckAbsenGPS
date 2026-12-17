@@ -6,6 +6,7 @@ import '../models/auth_user.dart';
 import '../models/office_unit.dart';
 import '../services/api_service.dart';
 import '../services/auth_service.dart';
+import '../widgets/bdp_logo.dart';
 
 class LoginPage extends StatefulWidget {
   final ValueChanged<AuthUser> onLoggedIn;
@@ -241,12 +242,7 @@ class _LoginPageState extends State<LoginPage> {
                 children: [
                   Row(
                     children: [
-                      Image.asset(
-                        'assets/images/bdp_logo.png',
-                        width: 22,
-                        height: 22,
-                        fit: BoxFit.contain,
-                      ),
+                      const BdpLogo(size: 24),
                       SizedBox(width: 8),
                       Text('PT BPR BANK DAERAH PATI',
                           style: TextStyle(
@@ -459,10 +455,8 @@ class _LoginPageState extends State<LoginPage> {
                                       offset: Offset(0, 6)),
                                 ],
                               ),
-                              child: Image.asset(
-                                'assets/images/bdp_logo.png',
-                                width: 42,
-                                height: 42,
+                              child: const BdpLogo(
+                                size: 48,
                                 fit: BoxFit.contain,
                               ),
                             ),
