@@ -440,28 +440,38 @@ class _LoginPageState extends State<LoginPage> {
                                 ),
                               ),
                             ),
-                            Container(
-                              width: 68,
-                              height: 68,
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                    color: const Color(0xFFE3F2FD), width: 5),
-                                boxShadow: const [
-                                  BoxShadow(
-                                      color: Color(0x1A0D2B52),
-                                      blurRadius: 16,
-                                      offset: Offset(0, 6)),
-                                ],
+                          Container(
+                            width: 68,
+                            height: 68,
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: const Color(0xFFE3F2FD),
+                                width: 5,
                               ),
-                              child: const BdpLogo(
-                                size: 48,
-                                fit: BoxFit.contain,
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x1A0D2B52),
+                                  blurRadius: 16,
+                                  offset: Offset(0, 6),
+                                ),
+                              ],
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.all(5),
+                              child: ClipOval(
+                                child: Image.asset(
+                                  'assets/images/bdp_logo.jpg',
+                                  width: 48,
+                                  height: 48,
+                                  fit: BoxFit.contain,
+                                ),
                               ),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
+                      ),
                         const SizedBox(height: 16),
                         Container(
                           padding: const EdgeInsets.symmetric(
