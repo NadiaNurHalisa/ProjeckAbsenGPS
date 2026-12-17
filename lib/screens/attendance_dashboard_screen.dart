@@ -571,10 +571,11 @@ class _AttendanceDashboardScreenState extends State<AttendanceDashboardScreen>
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(color: Colors.white38),
                       ),
-                      child: const Icon(
-                        Icons.account_balance_rounded,
-                        color: Colors.white,
-                        size: 25,
+                      child: Image.asset(
+                        'assets/images/bdp_logo.png',
+                        width: 30,
+                        height: 30,
+                        fit: BoxFit.contain,
                       ),
                     ),
                     const SizedBox(width: 12),

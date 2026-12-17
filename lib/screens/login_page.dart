@@ -236,13 +236,17 @@ class _LoginPageState extends State<LoginPage> {
                 borderRadius:
                     BorderRadius.vertical(bottom: Radius.circular(36)),
               ),
-              child: const Column(
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
-                      Icon(Icons.account_balance_rounded,
-                          color: Colors.white, size: 22),
+                      Image.asset(
+                        'assets/images/bdp_logo.png',
+                        width: 22,
+                        height: 22,
+                        fit: BoxFit.contain,
+                      ),
                       SizedBox(width: 8),
                       Text('PT BPR BANK DAERAH PATI',
                           style: TextStyle(
@@ -455,8 +459,12 @@ class _LoginPageState extends State<LoginPage> {
                                       offset: Offset(0, 6)),
                                 ],
                               ),
-                              child: const Icon(Icons.account_balance_rounded,
-                                  size: 34, color: Color(0xFF1565C0)),
+                              child: Image.asset(
+                                'assets/images/bdp_logo.png',
+                                width: 42,
+                                height: 42,
+                                fit: BoxFit.contain,
+                              ),
                             ),
                           ],
                         ),
