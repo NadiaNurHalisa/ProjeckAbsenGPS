@@ -25,11 +25,11 @@ class AuthUser {
     Map<String, dynamic> json, {
     String accessToken = '',
   }) {
-    final employeeId =
-        json['employeeId'] as String? ?? json['email'] as String? ?? '';
-    final email = json['email'] as String? ?? employeeId;
+    final employeeId = json['employeeId'] as String? ?? '';
+    final email = json['email'] as String? ?? '';
+    final username = employeeId.isNotEmpty ? employeeId : email;
     return AuthUser(
-      username: employeeId,
+      username: username,
       name: json['name'] as String? ?? '',
       role: json['role'] as String? ?? 'pegawai',
       division: json['office'] as String? ?? '-',

@@ -1129,9 +1129,11 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                                   for (final unitGroup in unitGroups.entries)
                                     ExpansionTile(
                                       initiallyExpanded: true,
-                                      leading: const Icon(
-                                        Icons.business_outlined,
-                                        color: Color(0xFF1565C0),
+                                      leading: Image.asset(
+                                        'assets/images/bdp_logo.png',
+                                        width: 24,
+                                        height: 24,
+                                        fit: BoxFit.contain,
                                       ),
                                       title: Text(
                                         unitGroup.key,

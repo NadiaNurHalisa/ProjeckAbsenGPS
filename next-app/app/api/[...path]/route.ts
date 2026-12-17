@@ -14,8 +14,9 @@ export const dynamic = "force-dynamic";
 
 type User = {
   id: string;
+  employeeId: string | null;
   name: string;
-  email: string;
+  email: string | null;
   office: string;
   role: "admin" | "pegawai";
   status: string;
@@ -67,23 +68,35 @@ function cookieToken(request: Request) {
   }
 }
 
+
 async function sessionFor(request: Request): Promise<Session | null> {
-  const token = cookieToken(request);
+  const authorization = request.headers.get("authorization") ?? "";
+  const bearerMatch = authorization.match(/^Bearer\s+(.+)$/i);
+  const token = bearerMatch?.[1]?.trim() || cookieToken(request);
+
   if (!token) return null;
+
   const result = await pool.query(
-    `SELECT users.id, users.name, users.email, users.office, users.role,
+    `SELECT users.id, users.employee_id, users.name,
+            users.email, users.office, users.role,
             users.status, sessions.token_hash
-     FROM sessions JOIN users ON users.id = sessions.user_id
-     WHERE sessions.token_hash = $1 AND sessions.expires_at > NOW()`,
+     FROM sessions
+     JOIN users ON users.id = sessions.user_id
+     WHERE sessions.token_hash = $1
+       AND sessions.expires_at > NOW()`,
     [hashSessionToken(token)],
   );
+
   const row = result.rows[0];
+
   if (!row || row.status !== "ACTIVE") return null;
+
   return {
     user: {
       id: String(row.id),
+      employeeId: row.employee_id ?? null,
       name: row.name,
-      email: row.email,
+      email: row.email ?? null,
       office: row.office,
       role: row.role,
       status: row.status,
@@ -91,6 +104,7 @@ async function sessionFor(request: Request): Promise<Session | null> {
     tokenHash: row.token_hash,
   };
 }
+
 
 async function requireSession(request: Request, admin = false) {
   const session = await sessionFor(request);
@@ -386,46 +400,85 @@ async function handle(request: Request) {
         201,
       );
     }
-    if (group === "auth" && action === "login" && method === "POST") {
-      const data = await bodyOf(request);
-      const email =
-        typeof data.email === "string" ? data.email.trim().toLowerCase() : "";
-      const password = typeof data.password === "string" ? data.password : "";
-      const result = await pool.query(
-        "SELECT * FROM users WHERE email = $1",
-        [email],
-      );
-      const user = result.rows[0];
-      if (!user || !(await verifyPassword(password, user.password_hash))) {
-        fail("Email atau password salah.", 401);
-      }
-      if (user.status === "PENDING") {
-        fail("Akun Anda sedang menunggu persetujuan (ACC) admin.", 403);
-      }
-      if (user.status !== "ACTIVE") {
-        fail("Akun Anda ditolak atau dinonaktifkan.", 403);
-      }
-      const token = newSessionToken();
-      await pool.query(
-        `INSERT INTO sessions (token_hash, user_id, expires_at)
-         VALUES ($1, $2, NOW() + INTERVAL '30 days')`,
-        [hashSessionToken(token), user.id],
-      );
-      return json(
-        {
-          user: {
-            id: String(user.id),
-            name: user.name,
-            email: user.email,
-            office: user.office,
-            role: user.role,
-            status: user.status,
-          },
-        },
-        200,
-        { "Set-Cookie": sessionCookie(token) },
-      );
-    }
+
+if (group === "auth" && action === "login" && method === "POST") {
+  const data = await bodyOf(request);
+
+  // Mendukung identifier baru dan format lama Flutter.
+  const rawIdentifier =
+    data.identifier ?? data.employeeId ?? data.email;
+
+  const identifier =
+    typeof rawIdentifier === "string"
+      ? rawIdentifier.trim()
+      : "";
+
+  const password =
+    typeof data.password === "string"
+      ? data.password
+      : "";
+
+  if (!identifier || !password) {
+    fail("ID Pegawai/email dan password wajib diisi.");
+  }
+
+  // Nomor saja = login pegawai.
+  // Format email = login admin atau akun lama.
+  const isEmployeeId = /^\d+$/.test(identifier);
+
+  const result = await pool.query(
+    isEmployeeId
+      ? `SELECT * FROM users
+         WHERE employee_id = $1 AND role = 'pegawai'`
+      : `SELECT * FROM users
+         WHERE LOWER(email) = $1`,
+    [
+      isEmployeeId
+        ? identifier
+        : identifier.toLowerCase(),
+    ],
+  );
+
+  const user = result.rows[0];
+
+  if (!user || !(await verifyPassword(password, user.password_hash))) {
+    fail("ID Pegawai/email atau password salah.", 401);
+  }
+
+  if (user.status === "PENDING") {
+    fail("Akun Anda sedang menunggu persetujuan (ACC) admin.", 403);
+  }
+
+  if (user.status !== "ACTIVE") {
+    fail("Akun Anda ditolak atau dinonaktifkan.", 403);
+  }
+
+  const token = newSessionToken();
+
+  await pool.query(
+    `INSERT INTO sessions (token_hash, user_id, expires_at)
+     VALUES ($1, $2, NOW() + INTERVAL '30 days')`,
+    [hashSessionToken(token), user.id],
+  );
+
+  return json(
+    {
+      token,
+      user: {
+        id: String(user.id),
+        employeeId: user.employee_id ?? null,
+        name: user.name,
+        email: user.email ?? null,
+        office: user.office,
+        role: user.role,
+        status: user.status,
+      },
+    },
+    200,
+    { "Set-Cookie": sessionCookie(token) },
+  );
+}
+
     if (group === "auth" && action === "logout" && method === "POST") {
       const current = await sessionFor(request);
       if (current) {

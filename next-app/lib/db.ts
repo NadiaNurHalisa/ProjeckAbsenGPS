@@ -39,6 +39,35 @@ const schema = `
     status TEXT NOT NULL CHECK (status IN ('PENDING', 'ACTIVE', 'REJECTED', 'INACTIVE')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
+  CREATE TABLE IF NOT EXISTS employees (
+    employee_id TEXT PRIMARY KEY
+      CHECK (employee_id ~ '^[0-9]+$'),
+    name TEXT NOT NULL,
+    department TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+
+  -- Email hanya wajib untuk akun yang menggunakannya, seperti admin
+  ALTER TABLE users
+    ALTER COLUMN email DROP NOT NULL;
+
+  -- Hubungkan akun pegawai dengan master pegawai
+  ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS employee_id TEXT
+    REFERENCES employees(employee_id)
+    ON UPDATE CASCADE
+    ON DELETE RESTRICT;
+
+  -- Satu No. Staff hanya boleh memiliki satu akun
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_users_employee_id_unique
+    ON users(employee_id)
+    WHERE employee_id IS NOT NULL;
+
+  -- Mempercepat pencarian berdasarkan departemen
+  CREATE INDEX IF NOT EXISTS idx_employees_department
+    ON employees(department);
+
   CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
