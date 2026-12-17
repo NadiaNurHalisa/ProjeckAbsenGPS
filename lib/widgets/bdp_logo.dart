@@ -17,6 +17,19 @@ class BdpLogo extends StatelessWidget {
       width: size,
       height: size,
       fit: fit,
+      errorBuilder: (context, error, stackTrace) {
+        debugPrint('LOGO BDP ERROR: $error');
+
+        return Container(
+          width: size,
+          height: size,
+          color: Colors.white,
+          child: const Icon(
+            Icons.broken_image,
+            color: Colors.red,
+          ),
+        );
+      },
     );
   }
 }
