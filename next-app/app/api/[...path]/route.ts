@@ -1,3 +1,4 @@
+
 import { NextResponse } from "next/server";
 import type { PoolClient } from "pg";
 import { ensureSchema, pool } from "@/lib/db";
@@ -68,7 +69,6 @@ function cookieToken(request: Request) {
   }
 }
 
-
 async function sessionFor(request: Request): Promise<Session | null> {
   const authorization = request.headers.get("authorization") ?? "";
   const bearerMatch = authorization.match(/^Bearer\s+(.+)$/i);
@@ -104,7 +104,6 @@ async function sessionFor(request: Request): Promise<Session | null> {
     tokenHash: row.token_hash,
   };
 }
-
 
 async function requireSession(request: Request, admin = false) {
   const session = await sessionFor(request);
@@ -306,12 +305,32 @@ async function handle(request: Request) {
       .filter(Boolean)
       .map(decodeURIComponent);
     const [group, action, id] = path;
+
     if (method === "GET" && group === "health") {
       await ensureSchema();
       await pool.query("SELECT 1");
       return json({ status: "ok", database: "connected" });
     }
+
     await ensureSchema();
+
+    // =====================================================
+    // TAMBAHAN: ENDPOINT DAFTAR UNIT KERJA
+    // GET /api/units
+    // =====================================================
+    if (method === "GET" && group === "units" && !action) {
+      const result = await pool.query(
+        `SELECT code, name, latitude, longitude, radius
+         FROM units
+         ORDER BY name ASC`,
+      );
+
+      return json({
+        units: result.rows,
+      });
+    }
+    // =====================================================
+
     if (
       method === "GET" &&
       group === "attendance" &&
@@ -344,6 +363,7 @@ async function handle(request: Request) {
         },
       });
     }
+
     if (
       method === "GET" &&
       group === "leave-requests" &&
@@ -401,83 +421,83 @@ async function handle(request: Request) {
       );
     }
 
-if (group === "auth" && action === "login" && method === "POST") {
-  const data = await bodyOf(request);
+    if (group === "auth" && action === "login" && method === "POST") {
+      const data = await bodyOf(request);
 
-  // Mendukung identifier baru dan format lama Flutter.
-  const rawIdentifier =
-    data.identifier ?? data.employeeId ?? data.email;
+      // Mendukung identifier baru dan format lama Flutter.
+      const rawIdentifier =
+        data.identifier ?? data.employeeId ?? data.email;
 
-  const identifier =
-    typeof rawIdentifier === "string"
-      ? rawIdentifier.trim()
-      : "";
+      const identifier =
+        typeof rawIdentifier === "string"
+          ? rawIdentifier.trim()
+          : "";
 
-  const password =
-    typeof data.password === "string"
-      ? data.password
-      : "";
+      const password =
+        typeof data.password === "string"
+          ? data.password
+          : "";
 
-  if (!identifier || !password) {
-    fail("ID Pegawai/email dan password wajib diisi.");
-  }
+      if (!identifier || !password) {
+        fail("ID Pegawai/email dan password wajib diisi.");
+      }
 
-  // Nomor saja = login pegawai.
-  // Format email = login admin atau akun lama.
-  const isEmployeeId = /^\d+$/.test(identifier);
+      // Nomor saja = login pegawai.
+      // Format email = login admin atau akun lama.
+      const isEmployeeId = /^\d+$/.test(identifier);
 
-  const result = await pool.query(
-    isEmployeeId
-      ? `SELECT * FROM users
-         WHERE employee_id = $1 AND role = 'pegawai'`
-      : `SELECT * FROM users
-         WHERE LOWER(email) = $1`,
-    [
-      isEmployeeId
-        ? identifier
-        : identifier.toLowerCase(),
-    ],
-  );
+      const result = await pool.query(
+        isEmployeeId
+          ? `SELECT * FROM users
+             WHERE employee_id = $1 AND role = 'pegawai'`
+          : `SELECT * FROM users
+             WHERE LOWER(email) = $1`,
+        [
+          isEmployeeId
+            ? identifier
+            : identifier.toLowerCase(),
+        ],
+      );
 
-  const user = result.rows[0];
+      const user = result.rows[0];
 
-  if (!user || !(await verifyPassword(password, user.password_hash))) {
-    fail("ID Pegawai/email atau password salah.", 401);
-  }
+      if (!user || !(await verifyPassword(password, user.password_hash))) {
+        fail("ID Pegawai/email atau password salah.", 401);
+      }
 
-  if (user.status === "PENDING") {
-    fail("Akun Anda sedang menunggu persetujuan (ACC) admin.", 403);
-  }
+      if (user.status === "PENDING") {
+        fail("Akun Anda sedang menunggu persetujuan (ACC) admin.", 403);
+      }
 
-  if (user.status !== "ACTIVE") {
-    fail("Akun Anda ditolak atau dinonaktifkan.", 403);
-  }
+      if (user.status !== "ACTIVE") {
+        fail("Akun Anda ditolak atau dinonaktifkan.", 403);
+      }
 
-  const token = newSessionToken();
+      const token = newSessionToken();
 
-  await pool.query(
-    `INSERT INTO sessions (token_hash, user_id, expires_at)
-     VALUES ($1, $2, NOW() + INTERVAL '30 days')`,
-    [hashSessionToken(token), user.id],
-  );
+      await pool.query(
+        `INSERT INTO sessions (token_hash, user_id, expires_at)
+         VALUES ($1, $2, NOW() + INTERVAL '30 days')`,
+        [hashSessionToken(token), user.id],
+      );
 
-  return json(
-    {
-      token,
-      user: {
-        id: String(user.id),
-        employeeId: user.employee_id ?? null,
-        name: user.name,
-        email: user.email ?? null,
-        office: user.office,
-        role: user.role,
-        status: user.status,
-      },
-    },
-    200,
-    { "Set-Cookie": sessionCookie(token) },
-  );
-}
+      return json(
+        {
+          token,
+          user: {
+            id: String(user.id),
+            employeeId: user.employee_id ?? null,
+            name: user.name,
+            email: user.email ?? null,
+            office: user.office,
+            role: user.role,
+            status: user.status,
+          },
+        },
+        200,
+        { "Set-Cookie": sessionCookie(token) },
+      );
+    }
 
     if (group === "auth" && action === "logout" && method === "POST") {
       const current = await sessionFor(request);
@@ -492,6 +512,7 @@ if (group === "auth" && action === "login" && method === "POST") {
         { "Set-Cookie": sessionCookie("", true) },
       );
     }
+
     if (group === "auth" && action === "me" && method === "GET") {
       const current = await requireSession(request);
       return json({ user: current.user });
@@ -516,10 +537,12 @@ if (group === "auth" && action === "login" && method === "POST") {
         checkedOut: Boolean(row?.check_out_at),
       });
     }
+
     if (group === "attendance" && action === "records" && method === "GET") {
       const current = await requireSession(request);
       return json({ records: await attendanceRecords(request, current.user, path) });
     }
+
     if (group === "attendance" && action === "records" && method === "POST") {
       const current = await requireSession(request);
       if (current.user.role !== "pegawai") {
@@ -688,6 +711,7 @@ if (group === "auth" && action === "login" && method === "POST") {
       );
       return json({ requests: result.rows });
     }
+
     if (group === "leave-requests" && method === "POST") {
       const current = await requireSession(request);
       if (current.user.role !== "pegawai") {
@@ -755,6 +779,7 @@ if (group === "auth" && action === "login" && method === "POST") {
         201,
       );
     }
+
     if (
       group === "admin" &&
       action === "leave-requests" &&
@@ -779,11 +804,13 @@ if (group === "auth" && action === "login" && method === "POST") {
         status: result.rows[0].status,
       });
     }
+
     if (group === "admin" && action === "employees" && method === "GET") {
       await requireSession(request, true);
       const status = new URL(request.url).searchParams.get("status") ?? "ACTIVE";
       return json({ employees: await getEmployees(status.toUpperCase()) });
     }
+
     if (group === "admin" && action === "employees" && method === "POST") {
       await requireSession(request, true);
       const data = await bodyOf(request);
@@ -800,6 +827,7 @@ if (group === "auth" && action === "login" && method === "POST") {
         201,
       );
     }
+
     if (
       group === "admin" &&
       action === "employees" &&
@@ -821,6 +849,7 @@ if (group === "auth" && action === "login" && method === "POST") {
       if (!result.rowCount) fail("Akun pegawai tidak ditemukan.", 404);
       return json({ status });
     }
+
     if (group === "location-traces" && method === "POST") {
       const current = await requireSession(request);
       if (current.user.role !== "pegawai") {
@@ -882,6 +911,7 @@ if (group === "auth" && action === "login" && method === "POST") {
       );
       return json({ id: String(inserted.rows[0].id) }, 201);
     }
+
     if (group === "admin" && action === "location-traces" && method === "GET") {
       await requireSession(request, true);
       const params = new URL(request.url).searchParams;
@@ -907,6 +937,7 @@ if (group === "auth" && action === "login" && method === "POST") {
       );
       return json({ traces: traces.rows });
     }
+
     return json({ error: "Endpoint tidak ditemukan." }, 404);
   } catch (error) {
     if (error instanceof HttpError) return json({ error: error.message }, error.status);

@@ -39,6 +39,37 @@ const schema = `
     status TEXT NOT NULL CHECK (status IN ('PENDING', 'ACTIVE', 'REJECTED', 'INACTIVE')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
+
+  CREATE TABLE IF NOT EXISTS units (
+    code TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    latitude DOUBLE PRECISION NOT NULL,
+    longitude DOUBLE PRECISION NOT NULL,
+    radius DOUBLE PRECISION NOT NULL CHECK (radius > 0)
+  );
+
+  INSERT INTO units (code, name, latitude, longitude, radius)
+  VALUES
+    ('PUSAT', 'Kantor Pusat Operasional', -6.754660, 111.035130, 100.0),
+    ('JAKEN', 'Kas Jaken', -6.773000, 111.226920, 100.0),
+    ('PURI', 'Kas Puri', -6.747130, 111.028010, 100.0),
+    ('TAMBAKROMO', 'Kas Tambakromo', -6.874820, 111.046190, 100.0),
+    ('MARGOYOSO', 'Kas Margoyoso', -6.610861, 111.053528, 100.0),
+    ('JAKENAN', 'Kas Jakenan', -6.761639, 111.165194, 100.0),
+    ('WINONG', 'Kas Winong', -6.803266, 111.102280, 100.0),
+    ('DUKUHSETI', 'Kas Dukuh Seti', -6.466325, 111.036247, 100.0),
+    ('SUKOLILO', 'Kas Sukolilo', -6.933317, 110.917274, 100.0),
+    ('GUNUNGWUNGKAL', 'Kas Gunungwungkal', -6.566654, 110.986397, 100.0),
+    ('BATANGAN', 'Kas Batangan', -6.709417, 111.230111, 100.0),
+    ('PUCAKWANGI', 'Kas Pucakwangi', -6.835970, 111.171806, 100.0),
+    ('JUWANA', 'Cabang Juwana', -6.719645, 111.146347, 100.0),
+    ('TRANGKIL', 'Kas Trangkil', -6.667648, 111.070412, 100.0),
+    ('TAYU', 'Cabang Tayu', -6.539480, 111.047920, 100.0),
+    ('KAYEN', 'Kas Kayen', -6.894415, 110.986061, 100.0),
+    ('CLUWAK', 'Kas Cluwak', -6.522500, 110.914970, 100.0),
+    ('GEMBONG', 'Kas Gembong', -6.710108, 110.944015, 100.0)
+  ON CONFLICT (code) DO NOTHING;
+
   CREATE TABLE IF NOT EXISTS employees (
     employee_id TEXT PRIMARY KEY
       CHECK (employee_id ~ '^[0-9]+$'),
@@ -132,47 +163,76 @@ const schema = `
   CREATE INDEX IF NOT EXISTS idx_location_traces_user_time
     ON location_traces(user_id, recorded_at);
 `;
-
 export async function ensureSchema() {
   if (!process.env.DATABASE_URL) {
     throw new Error("DATABASE_URL belum diatur.");
   }
+
   if (!globalThis.attendanceSchema) {
     globalThis.attendanceSchema = (async () => {
+      // Jalankan pembuatan tabel dan struktur database
       await pool.query(schema);
-      const email = process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase();
+
+      const email = process.env.BOOTSTRAP_ADMIN_EMAIL
+        ?.trim()
+        .toLowerCase();
+
       const password = process.env.BOOTSTRAP_ADMIN_PASSWORD;
+
       if (!email && !password) return;
-      if (!email || !password) {
+
+      if (!email) {
         throw new Error(
           "BOOTSTRAP_ADMIN_EMAIL dan BOOTSTRAP_ADMIN_PASSWORD harus diisi bersama.",
         );
       }
+
       const emailPattern = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
-      const passwordPattern =
-        /^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{12,128}$/;
+
       if (!emailPattern.test(email)) {
-        throw new Error("BOOTSTRAP_ADMIN_EMAIL bukan alamat email yang valid.");
-      }
-      if (!passwordPattern.test(password)) {
         throw new Error(
-          "BOOTSTRAP_ADMIN_PASSWORD harus 12-128 karakter dan berisi huruf besar, huruf kecil, angka, serta simbol.",
+          "BOOTSTRAP_ADMIN_EMAIL bukan alamat email yang valid.",
         );
       }
+
+      // Periksa apakah admin sudah terdaftar
       const existing = await pool.query(
         "SELECT role FROM users WHERE email = $1",
         [email],
       );
+
+      // Jika admin sudah ada, tidak perlu memvalidasi
+      // atau membuat ulang password bootstrap.
       if (existing.rowCount) {
         if (existing.rows[0].role !== "admin") {
           throw new Error(
             "Email bootstrap admin sudah dipakai akun non-admin.",
           );
         }
+
         return;
       }
+
+      // Password hanya wajib valid jika admin belum ada
+      if (!password) {
+        throw new Error(
+          "BOOTSTRAP_ADMIN_EMAIL dan BOOTSTRAP_ADMIN_PASSWORD harus diisi bersama.",
+        );
+      }
+
+      const passwordPattern =
+        /^(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{12,128}$/;
+
+      if (!passwordPattern.test(password)) {
+        throw new Error(
+          "BOOTSTRAP_ADMIN_PASSWORD harus 12-128 karakter dan berisi huruf besar, huruf kecil, angka, serta simbol.",
+        );
+      }
+
       const { hashPassword } = await import("./security");
+
       const passwordHash = await hashPassword(password);
+
       await pool.query(
         `INSERT INTO users (name, email, office, password_hash, role, status)
          VALUES ($1, $2, 'Administrasi', $3, 'admin', 'ACTIVE')
@@ -188,5 +248,6 @@ export async function ensureSchema() {
       throw error;
     });
   }
+
   await globalThis.attendanceSchema;
 }
