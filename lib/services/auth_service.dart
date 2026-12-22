@@ -1,3 +1,4 @@
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -5,6 +6,26 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/auth_user.dart';
 import '../models/office_unit.dart';
 import 'api_service.dart';
+
+class MasterEmployee {
+  final String employeeId;
+  final String name;
+  final String department;
+
+  const MasterEmployee({
+    required this.employeeId,
+    required this.name,
+    required this.department,
+  });
+
+  factory MasterEmployee.fromJson(Map<String, dynamic> json) {
+    return MasterEmployee(
+      employeeId: json['employeeId']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      department: json['department']?.toString() ?? '',
+    );
+  }
+}
 
 class AuthService {
   static const _sessionTokenKey = 'gps_attendance_api_token';
@@ -24,7 +45,8 @@ class AuthService {
     if (_useSecureStorage) {
       return _secureStorage.read(key: _sessionTokenKey);
     }
-    return (await SharedPreferences.getInstance()).getString(_sessionTokenKey);
+    return (await SharedPreferences.getInstance())
+        .getString(_sessionTokenKey);
   }
 
   static Future<void> _writeSessionToken(String token) async {
@@ -41,7 +63,8 @@ class AuthService {
       await _secureStorage.delete(key: _sessionTokenKey);
       return;
     }
-    await (await SharedPreferences.getInstance()).remove(_sessionTokenKey);
+    await (await SharedPreferences.getInstance())
+        .remove(_sessionTokenKey);
   }
 
   static String? validatePassword(String password) {
@@ -68,25 +91,44 @@ class AuthService {
   ) async {
     final response = await ApiService.post(
       '/auth/login',
-      body: {'email': identifier.trim(), 'password': password},
+      body: {
+        'identifier': identifier.trim(),
+        'password': password,
+      },
     );
+
     final user = response['user'];
     final token = response['token'];
-    if (user is! Map<String, dynamic> || token is! String || token.isEmpty) {
-      throw const ApiException('Respons login server tidak lengkap.');
+
+    if (user is! Map<String, dynamic> ||
+        token is! String ||
+        token.isEmpty) {
+      throw const ApiException(
+        'Respons login server tidak lengkap.',
+      );
     }
+
     return AuthUser.fromApi(user, accessToken: token);
   }
 
   static Future<AuthUser?> getSavedSession() async {
     final token = await _readSessionToken();
     if (token == null || token.isEmpty) return null;
+
     try {
-      final response = await ApiService.get('/auth/me', token: token);
+      final response = await ApiService.get(
+        '/auth/me',
+        token: token,
+      );
+
       final user = response['user'];
+
       if (user is! Map<String, dynamic>) {
-        throw const ApiException('Respons sesi server tidak valid.');
+        throw const ApiException(
+          'Respons sesi server tidak valid.',
+        );
       }
+
       return AuthUser.fromApi(user, accessToken: token);
     } on ApiException catch (error) {
       if (error.statusCode == 401) {
@@ -101,14 +143,20 @@ class AuthService {
     if (user.accessToken.isEmpty) {
       throw StateError('Token sesi tidak tersedia.');
     }
+
     await _writeSessionToken(user.accessToken);
   }
 
   static Future<void> logout() async {
     final token = await _readSessionToken();
+
     await _deleteSessionToken();
+
     if (token != null && token.isNotEmpty) {
-      await ApiService.post('/auth/logout', token: token);
+      await ApiService.post(
+        '/auth/logout',
+        token: token,
+      );
     }
   }
 
@@ -124,7 +172,10 @@ class AuthService {
     required String password,
   }) async {
     final passwordError = validatePassword(password);
-    if (passwordError != null) throw ArgumentError(passwordError);
+    if (passwordError != null) {
+      throw ArgumentError(passwordError);
+    }
+
     await ApiService.post(
       '/auth/register',
       body: {
@@ -137,45 +188,115 @@ class AuthService {
     );
   }
 
+  // =====================================================
+  // MEMBUAT AKUN PEGAWAI MELALUI ADMIN
+  // POST /api/admin/employees
+  //
+  // Backend akan:
+  // 1. Memeriksa data master No. Staff.
+  // 2. Mengambil unit berdasarkan unitCode.
+  // 3. Membuat akun pegawai.
+  // 4. Menyimpan password dalam bentuk hash.
+  // 5. Mengatur status akun menjadi ACTIVE.
+  // =====================================================
+
   static Future<void> createEmployee({
     required String accessToken,
     required String name,
     required String employeeId,
-    required String division,
     required String unitCode,
     required String password,
   }) async {
     final passwordError = validatePassword(password);
-    if (passwordError != null) throw ArgumentError(passwordError);
+
+    if (passwordError != null) {
+      throw ArgumentError(passwordError);
+    }
+
     await ApiService.post(
       '/admin/employees',
       token: accessToken,
       body: {
         'name': name.trim(),
         'employeeId': employeeId.trim(),
-        'office': division.trim(),
-        'unitCode': unitCode,
+        'unitCode': unitCode.trim(),
         'password': password,
       },
     );
   }
+
+  // =====================================================
+  // MENGAMBIL DAFTAR UNIT
+  // GET /api/units
+  // =====================================================
 
   static Future<List<OfficeUnit>> getUnits() async {
     final cachedUnits = _cachedUnits;
     if (cachedUnits != null) return cachedUnits;
 
     final response = await ApiService.get('/units');
+
     final units = response['units'];
+
     if (units is! List) {
-      throw const ApiException('Daftar unit dari server tidak valid.');
+      throw const ApiException(
+        'Daftar unit dari server tidak valid.',
+      );
     }
+
     final parsedUnits = units
         .whereType<Map<String, dynamic>>()
         .map(OfficeUnit.fromJson)
         .toList();
+
     _cachedUnits = parsedUnits;
+
     return parsedUnits;
   }
+
+  // =====================================================
+  // MASTER PEGAWAI
+  // Mengambil data dari tabel employees di Neon.
+  // Hanya pegawai yang belum memiliki akun.
+  // GET /api/admin/master-employees
+  // =====================================================
+
+  static Future<List<MasterEmployee>> getAvailableMasterEmployees({
+    required String accessToken,
+  }) async {
+    final response = await ApiService.get(
+      '/admin/master-employees',
+      token: accessToken,
+    );
+
+    final employees = response['employees'];
+
+    if (employees is! List) {
+      throw const ApiException(
+        'Daftar master pegawai dari server tidak valid.',
+      );
+    }
+
+    final parsedEmployees = employees
+        .whereType<Map>()
+        .map(
+          (item) => MasterEmployee.fromJson(
+            Map<String, dynamic>.from(item),
+          ),
+        )
+        .toList();
+
+    parsedEmployees.sort(
+      (first, second) => first.name.compareTo(second.name),
+    );
+
+    return parsedEmployees;
+  }
+
+  // =====================================================
+  // MENGAMBIL AKUN PEGAWAI AKTIF
+  // GET /api/admin/employees?status=ACTIVE
+  // =====================================================
 
   static Future<List<AuthUser>> getEmployees({
     required String accessToken,
@@ -185,8 +306,14 @@ class AuthService {
       token: accessToken,
       queryParameters: const {'status': 'ACTIVE'},
     );
+
     return _parseUsers(response['employees']);
   }
+
+  // =====================================================
+  // MENGAMBIL AKUN PENDING
+  // GET /api/admin/employees?status=PENDING
+  // =====================================================
 
   static Future<List<AuthUser>> getPendingEmployees({
     required String accessToken,
@@ -197,8 +324,13 @@ class AuthService {
       token: accessToken,
       queryParameters: const {'status': 'PENDING'},
     );
+
     return _parseUsers(response['employees']);
   }
+
+  // =====================================================
+  // UPDATE STATUS AKUN PEGAWAI
+  // =====================================================
 
   static Future<void> updateEmployeeStatus({
     required String accessToken,
@@ -207,7 +339,11 @@ class AuthService {
     String? unitCode,
   }) async {
     final id = int.tryParse(accountId);
-    if (id == null) throw ArgumentError('ID akun pegawai tidak valid.');
+
+    if (id == null) {
+      throw ArgumentError('ID akun pegawai tidak valid.');
+    }
+
     await ApiService.patch(
       '/admin/employees/$id',
       token: accessToken,
@@ -218,6 +354,10 @@ class AuthService {
     );
   }
 
+  // =====================================================
+  // UPDATE DETAIL PEGAWAI
+  // =====================================================
+
   static Future<void> updateEmployeeDetails({
     required String accessToken,
     required String accountId,
@@ -227,7 +367,11 @@ class AuthService {
     required String unitCode,
   }) async {
     final id = int.tryParse(accountId);
-    if (id == null) throw ArgumentError('ID akun pegawai tidak valid.');
+
+    if (id == null) {
+      throw ArgumentError('ID akun pegawai tidak valid.');
+    }
+
     await ApiService.patch(
       '/admin/employees/$id',
       token: accessToken,
@@ -240,14 +384,23 @@ class AuthService {
     );
   }
 
+  // =====================================================
+  // PARSING DATA AKUN
+  // =====================================================
+
   static List<AuthUser> _parseUsers(dynamic value) {
     if (value is! List) {
-      throw const ApiException('Daftar akun dari server tidak valid.');
+      throw const ApiException(
+        'Daftar akun dari server tidak valid.',
+      );
     }
+
     return value
         .whereType<Map<String, dynamic>>()
         .map(AuthUser.fromApi)
         .toList()
-      ..sort((first, second) => first.name.compareTo(second.name));
+      ..sort(
+        (first, second) => first.name.compareTo(second.name),
+      );
   }
 }
