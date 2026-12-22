@@ -1,3 +1,4 @@
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -97,6 +98,7 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
   List<LeaveRequest> _leaveRequests = [];
   List<AuthUser> _employees = [];
   List<AuthUser> _pendingEmployees = [];
+  List<MasterEmployee> _availableMasterEmployees = [];
   List<OfficeUnit> _units = [];
   String _selectedExportUnitCode = 'all';
   final Map<String, String> _pendingUnitSelections = {};
@@ -124,6 +126,10 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
     );
   }
 
+  // =====================================================
+  // MEMUAT SELURUH DATA PANEL ADMIN
+  // =====================================================
+
   Future<void> _load() async {
     if (mounted) {
       setState(() {
@@ -131,31 +137,49 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
         _loadError = null;
       });
     }
+
     try {
       final records = await AttendanceApiService.getRecords(
         accessToken: widget.user.accessToken,
       );
+
       final leaveRequests = await LeaveRequestService.getAll();
+
       final employees =
           await AuthService.getEmployees(accessToken: widget.user.accessToken);
+
       final pendingEmployees = await AuthService.getPendingEmployees(
         accessToken: widget.user.accessToken,
       );
+
+      // Mengambil master pegawai yang belum mempunyai akun.
+      final availableMasterEmployees =
+          await AuthService.getAvailableMasterEmployees(
+        accessToken: widget.user.accessToken,
+      );
+
       final units = await AuthService.getUnits();
+
       if (!mounted) return;
+
       final isFirstPendingLoad = !_pendingNoticeInitialized;
+
       _knownPendingAccountIds =
           pendingEmployees.map((employee) => employee.username).toSet();
+
       _pendingNoticeInitialized = true;
+
       setState(() {
         _records = records;
         _leaveRequests = leaveRequests;
         _employees = employees;
         _pendingEmployees = pendingEmployees;
+        _availableMasterEmployees = availableMasterEmployees;
         _units = units;
         _pendingPollError = null;
         _loading = false;
       });
+
       if (isFirstPendingLoad && pendingEmployees.isNotEmpty) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
@@ -164,6 +188,7 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       }
     } catch (error) {
       if (!mounted) return;
+
       setState(() {
         _loadError = 'Gagal memuat data panel admin: $error';
         _loading = false;
@@ -171,40 +196,60 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
     }
   }
 
+  // =====================================================
+  // MEMERIKSA PERMINTAAN AKUN SECARA BERKALA
+  // =====================================================
+
   Future<void> _pollPendingAccounts() async {
     try {
       final pendingEmployees = await AuthService.getPendingEmployees(
         accessToken: widget.user.accessToken,
         refresh: true,
       );
+
       if (!mounted) return;
+
       final newRequests = pendingEmployees
           .where((employee) =>
               !_knownPendingAccountIds.contains(employee.username))
           .length;
+
       final currentIds = _knownPendingAccountIds;
+
       final nextIds =
           pendingEmployees.map((employee) => employee.username).toSet();
+
       final hasChanged =
           !setEquals(currentIds, nextIds) || _pendingPollError != null;
+
       _knownPendingAccountIds = nextIds;
+
       if (!hasChanged) return;
+
       setState(() {
         _pendingEmployees = pendingEmployees;
         _pendingPollError = null;
       });
+
       if (newRequests > 0) {
         _showPendingNotification(newRequests);
       }
     } catch (error) {
       if (!mounted) return;
+
       final message = 'Gagal memeriksa permintaan akun: $error';
+
       if (_pendingPollError == message) return;
+
       setState(() {
         _pendingPollError = message;
       });
     }
   }
+
+  // =====================================================
+  // MEMUAT PANTAUAN LOKASI
+  // =====================================================
 
   Future<void> _loadLocationTraces() async {
     if (mounted) {
@@ -213,6 +258,7 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
         _traceError = null;
       });
     }
+
     try {
       final traces = await LocationTrailService.getTraces(
         accessToken: widget.user.accessToken,
@@ -220,13 +266,16 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
         employeeId:
             _selectedTraceEmployeeId == 'all' ? null : _selectedTraceEmployeeId,
       );
+
       if (!mounted) return;
+
       setState(() {
         _locationTraces = traces;
         _traceLoading = false;
       });
     } catch (error) {
       if (!mounted) return;
+
       setState(() {
         _traceError = 'Gagal memuat pantauan lokasi: $error';
         _traceLoading = false;
@@ -241,8 +290,11 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       firstDate: DateTime(2020),
       lastDate: DateTime.now(),
     );
+
     if (selected == null) return;
+
     setState(() => _traceDate = selected);
+
     await _loadLocationTraces();
   }
 
@@ -250,15 +302,18 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
     final uri = Uri.https('www.google.com', '/maps', {
       'q': '${trace.latitude},${trace.longitude}',
     });
+
     try {
       final opened = await launchUrl(
         uri,
         mode: LaunchMode.externalApplication,
       );
+
       if (!opened && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-              content: Text('Tautan Google Maps tidak dapat dibuka.')),
+            content: Text('Tautan Google Maps tidak dapat dibuka.'),
+          ),
         );
       }
     } catch (error) {
@@ -273,6 +328,7 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
   Future<String> _resolveLegacyTraceAddress(LocationTrace trace) {
     final key =
         '${trace.latitude.toStringAsFixed(6)},${trace.longitude.toStringAsFixed(6)}';
+
     return _legacyTraceAddressLookups.putIfAbsent(
       key,
       () => LocationService.getAddressForCoordinates(
@@ -282,8 +338,15 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
     );
   }
 
-  Future<void> _updateEmployeeStatus(AuthUser employee, String status,
-      {String? unitCode}) async {
+  // =====================================================
+  // UPDATE STATUS PEGAWAI
+  // =====================================================
+
+  Future<void> _updateEmployeeStatus(
+    AuthUser employee,
+    String status, {
+    String? unitCode,
+  }) async {
     try {
       await AuthService.updateEmployeeStatus(
         accessToken: widget.user.accessToken,
@@ -291,19 +354,29 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
         status: status,
         unitCode: unitCode,
       );
+
       await _load();
     } catch (error) {
       if (!mounted) return;
+
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Gagal memperbarui akun pegawai: $error')),
       );
     }
   }
 
+  // =====================================================
+  // EDIT AKUN PEGAWAI
+  // =====================================================
+
   Future<void> _showEditEmployeeDialog(AuthUser employee) async {
     final formKey = GlobalKey<FormState>();
+
     final nameController = TextEditingController(text: employee.name);
-    final employeeIdController = TextEditingController(text: employee.username);
+
+    final employeeIdController =
+        TextEditingController(text: employee.username);
+
     String? selectedUnitCode =
         employee.unitCode.isEmpty ? null : employee.unitCode;
 
@@ -354,10 +427,12 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                       border: OutlineInputBorder(),
                     ),
                     items: _units
-                        .map((unit) => DropdownMenuItem<String>(
-                              value: unit.code,
-                              child: Text(unit.name),
-                            ))
+                        .map(
+                          (unit) => DropdownMenuItem<String>(
+                            value: unit.code,
+                            child: Text(unit.name),
+                          ),
+                        )
                         .toList(),
                     onChanged: (value) => selectedUnitCode = value,
                     validator: (value) =>
@@ -376,6 +451,7 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
           ElevatedButton(
             onPressed: () async {
               if (!formKey.currentState!.validate()) return;
+
               try {
                 await AuthService.updateEmployeeDetails(
                   accessToken: widget.user.accessToken,
@@ -387,11 +463,13 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                       .name,
                   unitCode: selectedUnitCode!,
                 );
+
                 if (dialogContext.mounted) {
                   Navigator.pop(dialogContext, true);
                 }
               } catch (error) {
                 if (!dialogContext.mounted) return;
+
                 ScaffoldMessenger.of(dialogContext).showSnackBar(
                   SnackBar(content: Text(error.toString())),
                 );
@@ -410,7 +488,9 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
 
     if (saved == true) {
       await _load();
+
       if (!mounted) return;
+
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Data pegawai berhasil diperbarui.'),
@@ -419,6 +499,10 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       );
     }
   }
+
+  // =====================================================
+  // NONAKTIFKAN AKUN PEGAWAI
+  // =====================================================
 
   Future<void> _confirmDeactivateEmployee(AuthUser employee) async {
     final confirmed = await showDialog<bool>(
@@ -442,6 +526,7 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
         ],
       ),
     );
+
     if (confirmed != true) return;
 
     try {
@@ -450,21 +535,31 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
         accountId: employee.serverId,
         status: 'INACTIVE',
       );
+
       await _load();
+
       if (!mounted) return;
+
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Akun dinonaktifkan. Riwayat pegawai tetap tersimpan.'),
+          content: Text(
+            'Akun dinonaktifkan. Riwayat pegawai tetap tersimpan.',
+          ),
           backgroundColor: Color(0xFF00897B),
         ),
       );
     } catch (error) {
       if (!mounted) return;
+
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Gagal menghapus akun pegawai: $error')),
       );
     }
   }
+
+  // =====================================================
+  // NOTIFIKASI PERMINTAAN AKUN
+  // =====================================================
 
   void _showPendingNotification(int count) {
     ScaffoldMessenger.of(context)
@@ -483,160 +578,301 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       );
   }
 
-  Future<void> _showAddEmployeeDialog() async {
-    final formKey = GlobalKey<FormState>();
-    final nameController = TextEditingController();
-    final employeeIdController = TextEditingController();
-    final passwordController = TextEditingController();
-    String? selectedUnitCode;
+  // =====================================================
+  // PILIH MASTER PEGAWAI
+  //
+  // Dipakai oleh tombol pintasan pada tab Absensi.
+  // =====================================================
 
-    final saved = await showDialog<bool>(
+  Future<void> _showSelectMasterEmployeeDialog() async {
+    if (_availableMasterEmployees.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Tidak ada data master pegawai yang belum memiliki akun.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    final selectedEmployee = await showDialog<MasterEmployee>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Tambah Akun Pegawai'),
-        content: SingleChildScrollView(
-          child: Form(
-            key: formKey,
-            child: SizedBox(
-              width: 420,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextFormField(
-                    controller: nameController,
-                    decoration: const InputDecoration(
-                      labelText: 'Nama Lengkap',
-                      border: OutlineInputBorder(),
-                    ),
-                    validator: (value) => value == null || value.trim().isEmpty
-                        ? 'Nama wajib diisi'
-                        : null,
-                  ),
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: employeeIdController,
-                    decoration: const InputDecoration(
-                      labelText: 'ID Pegawai',
-                      border: OutlineInputBorder(),
-                    ),
-                    validator: (value) {
-                      return value == null || value.trim().isEmpty
-                          ? 'ID Pegawai wajib diisi'
-                          : null;
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    initialValue: selectedUnitCode,
-                    decoration: const InputDecoration(
-                      labelText: 'Unit Penugasan',
-                      border: OutlineInputBorder(),
-                    ),
-                    items: _units
-                        .map((unit) => DropdownMenuItem<String>(
-                              value: unit.code,
-                              child: Text(unit.name),
-                            ))
-                        .toList(),
-                    onChanged: (value) => selectedUnitCode = value,
-                    validator: (value) =>
-                        value == null ? 'Unit penugasan wajib dipilih' : null,
-                  ),
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: passwordController,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Password Awal',
-                      border: OutlineInputBorder(),
-                    ),
-                    validator: (value) =>
-                        AuthService.validatePassword(value ?? ''),
-                  ),
-                  const SizedBox(height: 8),
-                  const Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      'Minimal 12 karakter, berisi huruf besar, huruf kecil, angka, dan simbol.',
-                      style: TextStyle(fontSize: 12, color: Colors.black54),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+        title: const Text('Pilih Pegawai dari Database'),
+        content: SizedBox(
+          width: 420,
+          height: 420,
+          child: ListView.separated(
+            itemCount: _availableMasterEmployees.length,
+            separatorBuilder: (_, __) => const Divider(height: 1),
+            itemBuilder: (context, index) {
+              final employee = _availableMasterEmployees[index];
+
+              return ListTile(
+                leading: const CircleAvatar(
+                  child: Icon(Icons.person_outline),
+                ),
+                title: Text(employee.name),
+                subtitle: Text(
+                  'No. Staff: ${employee.employeeId}\n'
+                  'Departemen: ${employee.department.trim().isEmpty ? '-' : employee.department}',
+                ),
+                isThreeLine: true,
+                onTap: () {
+                  Navigator.pop(dialogContext, employee);
+                },
+              );
+            },
           ),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Batal'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              if (!formKey.currentState!.validate()) return;
-              try {
-                await AuthService.createEmployee(
-                  accessToken: widget.user.accessToken,
-                  name: nameController.text,
-                  employeeId: employeeIdController.text,
-                  division: _units
-                      .firstWhere((unit) => unit.code == selectedUnitCode)
-                      .name,
-                  unitCode: selectedUnitCode!,
-                  password: passwordController.text,
-                );
-                if (dialogContext.mounted) {
-                  Navigator.pop(dialogContext, true);
-                }
-              } catch (error) {
-                if (!dialogContext.mounted) return;
-                ScaffoldMessenger.of(dialogContext).showSnackBar(
-                  SnackBar(content: Text(error.toString())),
-                );
-              }
-            },
-            child: const Text('Simpan Akun'),
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Tutup'),
           ),
         ],
       ),
     );
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      nameController.dispose();
-      employeeIdController.dispose();
-      passwordController.dispose();
-    });
-
-    if (saved == true) {
-      await _load();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Akun pegawai berhasil dibuat.'),
-          backgroundColor: Color(0xFF00897B),
-        ),
-      );
+    if (selectedEmployee != null) {
+      await _showAddEmployeeDialog(selectedEmployee: selectedEmployee);
     }
   }
+
+  // =====================================================
+  // FORM AKTIVASI MASTER PEGAWAI
+  //
+  // Nama dan No. Staff dari database.
+  // Departemen ditampilkan dari database.
+  // Unit dan password diisi oleh admin.
+  // =====================================================
+
+  
+Future<void> _showAddEmployeeDialog({
+  MasterEmployee? selectedEmployee,
+}) async {
+  final formKey = GlobalKey<FormState>();
+
+  final nameController = TextEditingController(
+    text: selectedEmployee?.name ?? '',
+  );
+
+  final employeeIdController = TextEditingController(
+    text: selectedEmployee?.employeeId ?? '',
+  );
+
+  final passwordController = TextEditingController();
+
+  String? selectedUnitCode;
+
+  final saved = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('Tambah Akun Pegawai'),
+      content: SingleChildScrollView(
+        child: Form(
+          key: formKey,
+          child: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // NAMA PEGAWAI - BISA DIINPUT MANUAL
+                TextFormField(
+                  controller: nameController,
+                  decoration: const InputDecoration(
+                    labelText: 'Nama Lengkap',
+                    helperText: 'Masukkan nama pegawai.',
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.person_outline),
+                  ),
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return 'Nama wajib diisi.';
+                    }
+                    return null;
+                  },
+                ),
+
+                const SizedBox(height: 12),
+
+                // NO STAFF - BISA DIINPUT MANUAL
+                TextFormField(
+                  controller: employeeIdController,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'No. Staff / ID Pegawai',
+                    helperText: 'Masukkan No. Staff pegawai.',
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.badge_outlined),
+                  ),
+                  validator: (value) {
+                    final employeeId = value?.trim() ?? '';
+
+                    if (employeeId.isEmpty) {
+                      return 'No. Staff wajib diisi.';
+                    }
+
+                    if (!RegExp(r'^[0-9]+$').hasMatch(employeeId)) {
+                      return 'No. Staff harus berupa angka.';
+                    }
+
+                    return null;
+                  },
+                ),
+
+                const SizedBox(height: 12),
+
+                // UNIT PENUGASAN
+                DropdownButtonFormField<String>(
+                  initialValue: selectedUnitCode,
+                  decoration: const InputDecoration(
+                    labelText: 'Unit Penugasan',
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.business_outlined),
+                  ),
+                  items: _units.map(
+                    (unit) => DropdownMenuItem<String>(
+                      value: unit.code,
+                      child: Text(unit.name),
+                    ),
+                  ).toList(),
+                  onChanged: (value) {
+                    selectedUnitCode = value;
+                  },
+                  validator: (value) {
+                    if (value == null) {
+                      return 'Unit penugasan wajib dipilih.';
+                    }
+                    return null;
+                  },
+                ),
+
+                const SizedBox(height: 12),
+
+                // PASSWORD AWAL
+                TextFormField(
+                  controller: passwordController,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Password Awal',
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.lock_outline),
+                  ),
+                  validator: (value) {
+                    return AuthService.validatePassword(value ?? '');
+                  },
+                ),
+
+                const SizedBox(height: 8),
+
+                const Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'Minimal 12 karakter, berisi huruf besar, '
+                    'huruf kecil, angka, dan simbol.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Colors.black54,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () {
+            Navigator.pop(dialogContext, false);
+          },
+          child: const Text('Batal'),
+        ),
+        ElevatedButton(
+          onPressed: () async {
+            if (!formKey.currentState!.validate()) {
+              return;
+            }
+
+            try {
+              await AuthService.createEmployee(
+                accessToken: widget.user.accessToken,
+                name: nameController.text.trim(),
+                employeeId: employeeIdController.text.trim(),
+                unitCode: selectedUnitCode!,
+                password: passwordController.text,
+              );
+
+              if (dialogContext.mounted) {
+                Navigator.pop(dialogContext, true);
+              }
+            } catch (error) {
+              if (!dialogContext.mounted) return;
+
+              ScaffoldMessenger.of(dialogContext).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Gagal membuat akun pegawai: $error',
+                  ),
+                ),
+              );
+            }
+          },
+          child: const Text('Simpan Akun'),
+        ),
+      ],
+    ),
+  );
+
+  nameController.dispose();
+  employeeIdController.dispose();
+  passwordController.dispose();
+
+  if (saved == true) {
+    await _load();
+
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Akun pegawai berhasil dibuat.'),
+        backgroundColor: Color(0xFF00897B),
+      ),
+    );
+  }
+}
+
+
+  // =====================================================
+  // PENGURUTAN DATA ABSENSI
+  // =====================================================
 
   List<AttendanceRecord> get _sortedRecords {
     final records = _records
         .where((record) => DateTime.tryParse(record.timestamp) != null)
         .toList();
+
     records.sort((a, b) =>
         DateTime.parse(b.timestamp).compareTo(DateTime.parse(a.timestamp)));
+
     return records;
   }
 
   Map<DateTime, List<AttendanceRecord>> get _recordsByMonth {
     final groups = <DateTime, List<AttendanceRecord>>{};
+
     for (final record in _sortedRecords) {
       final date = DateTime.parse(record.timestamp)
           .toUtc()
           .add(const Duration(hours: 7));
+
       final month = DateTime(date.year, date.month);
+
       (groups[month] ??= []).add(record);
     }
+
     return groups;
   }
 
@@ -644,13 +880,17 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
     List<AttendanceRecord> records,
   ) {
     final groups = <String, List<AttendanceRecord>>{};
+
     for (final record in records) {
       final unitName = record.unitName?.trim();
+
       final label = unitName == null || unitName.isEmpty
           ? 'Unit tidak diketahui'
           : unitName;
+
       (groups[label] ??= []).add(record);
     }
+
     return Map.fromEntries(
       groups.entries.toList()
         ..sort((first, second) => first.key.compareTo(second.key)),
@@ -675,8 +915,13 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       'November',
       'Desember',
     ];
+
     return names[month - 1];
   }
+
+  // =====================================================
+  // EKSPOR EXCEL
+  // =====================================================
 
   void _downloadExcel() {
     if (!kIsWeb) {
@@ -687,8 +932,11 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       );
       return;
     }
+
     final excel = Excel.createExcel();
+
     final sheet = excel[excel.getDefaultSheet()!];
+
     sheet.appendRow([
       TextCellValue('Email'),
       TextCellValue('Nama'),
@@ -703,6 +951,7 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       TextCellValue('Alamat'),
       TextCellValue('Keterangan'),
     ]);
+
     for (final record in _sortedRecords) {
       sheet.appendRow([
         TextCellValue(record.employeeId ?? '-'),
@@ -721,7 +970,9 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
         ),
       ]);
     }
+
     final bytes = excel.encode();
+
     if (bytes != null) {
       downloadWebBytes(
         Uint8List.fromList(bytes),
@@ -730,6 +981,10 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       );
     }
   }
+
+  // =====================================================
+  // EKSPOR FOTO ABSENSI ZIP
+  // =====================================================
 
   Future<void> _downloadPhotosZip() async {
     if (!kIsWeb) {
@@ -740,12 +995,18 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       );
       return;
     }
+
     final archive = Archive();
+
     final records = _sortedRecords;
+
     var photoCount = 0;
+
     for (var index = 0; index < records.length; index++) {
       final record = records[index];
+
       var imageData = record.imagePath;
+
       if (!imageData.startsWith('data:image') && record.id != null) {
         try {
           imageData = await AttendanceApiService.getPhoto(
@@ -754,19 +1015,28 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
           );
         } catch (error) {
           if (!mounted) return;
+
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Gagal memuat foto: $error')),
           );
+
           return;
         }
       }
+
       if (!imageData.startsWith('data:image')) continue;
+
       final comma = imageData.indexOf(',');
+
       if (comma < 0) continue;
+
       final bytes = base64Decode(imageData.substring(comma + 1));
+
       final safeName = (record.employeeName ?? 'Pegawai')
           .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+
       final status = record.type == 'CHECK_IN' ? 'MASUK' : 'PULANG';
+
       archive.addFile(
         ArchiveFile(
           '$safeName/${index + 1}_${status}_${record.timeLabel.replaceAll(':', '-')}.png',
@@ -774,9 +1044,12 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
           bytes,
         ),
       );
+
       photoCount++;
     }
+
     if (!mounted) return;
+
     if (photoCount == 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -785,7 +1058,9 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       );
       return;
     }
+
     final zipBytes = ZipEncoder().encode(archive);
+
     if (zipBytes != null) {
       downloadWebBytes(
         Uint8List.fromList(zipBytes),
@@ -794,6 +1069,10 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       );
     }
   }
+
+  // =====================================================
+  // EKSPOR REKAP BULANAN DOCX
+  // =====================================================
 
   Future<void> _downloadMonthlyDocx(DateTime month) async {
     if (!kIsWeb) {
@@ -804,13 +1083,16 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       );
       return;
     }
+
     final monthKey = _monthKey(month);
+
     try {
       final bytes = await AttendanceApiService.downloadMonthlyDocx(
         accessToken: widget.user.accessToken,
         month: monthKey,
         unitCode: _selectedExportUnitCode,
       );
+
       downloadWebBytes(
         bytes,
         'rekap_absensi_$monthKey.docx',
@@ -818,11 +1100,16 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       );
     } catch (error) {
       if (!mounted) return;
+
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Gagal mengunduh rekap DOCX: $error')),
       );
     }
   }
+
+  // =====================================================
+  // EKSPOR REKAP PER PEGAWAI ZIP
+  // =====================================================
 
   Future<void> _downloadMonthlyEmployeeDocsZip(DateTime month) async {
     if (!kIsWeb) {
@@ -833,13 +1120,16 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       );
       return;
     }
+
     final monthKey = _monthKey(month);
+
     try {
       final bytes = await AttendanceApiService.downloadMonthlyEmployeeDocsZip(
         accessToken: widget.user.accessToken,
         month: monthKey,
         unitCode: _selectedExportUnitCode,
       );
+
       downloadWebBytes(
         bytes,
         'rekap_absensi_per_pegawai_$monthKey.zip',
@@ -847,11 +1137,16 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       );
     } catch (error) {
       if (!mounted) return;
+
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Gagal mengunduh ZIP rekap: $error')),
       );
     }
   }
+
+  // =====================================================
+  // EKSPOR FOTO BULANAN ZIP
+  // =====================================================
 
   Future<void> _downloadMonthlyPhotosZip(DateTime month) async {
     if (!kIsWeb) {
@@ -862,13 +1157,16 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       );
       return;
     }
+
     final monthKey = _monthKey(month);
+
     try {
       final bytes = await AttendanceApiService.downloadMonthlyPhotosZip(
         accessToken: widget.user.accessToken,
         month: monthKey,
         unitCode: _selectedExportUnitCode,
       );
+
       downloadWebBytes(
         bytes,
         'foto_absensi_$monthKey.zip',
@@ -876,23 +1174,33 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       );
     } catch (error) {
       if (!mounted) return;
+
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Gagal mengunduh ZIP foto: $error')),
       );
     }
   }
 
+  // =====================================================
+  // EKSPOR CSV
+  // =====================================================
+
   void _downloadCsv() {
     if (!kIsWeb) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Unduh tersedia pada mode Web/browser.')),
+        const SnackBar(
+          content: Text('Unduh tersedia pada mode Web/browser.'),
+        ),
       );
       return;
     }
+
     String csv(String value) => '"${value.replaceAll('"', '""')}"';
+
     final lines = <String>[
       'Email,Nama,Jenis,Tanggal,Jam,Latitude,Longitude,Akurasi,Kode Status,Validitas,Alamat,Keterangan',
     ];
+
     for (final record in _sortedRecords) {
       lines.add([
         csv(record.employeeId ?? '-'),
@@ -909,12 +1217,17 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
         csv(AttendanceStatusService.calculateFromRecord(record).statusLabel),
       ].join(','));
     }
+
     downloadWebText(
       '\uFEFF${lines.join('\r\n')}',
       'rekap_absensi.csv',
       'text/csv;charset=utf-8',
     );
   }
+
+  // =====================================================
+  // EMPTY STATE
+  // =====================================================
 
   Widget _emptyMenuState(IconData icon, String message) {
     return Center(
@@ -932,11 +1245,21 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
     );
   }
 
+  // =====================================================
+  // TAB ABSENSI
+  // =====================================================
+
   Widget _buildAttendanceTab() {
     final records = _sortedRecords;
+
     final monthlyGroups = _recordsByMonth.entries.toList();
-    final checkInCount = records.where((r) => r.type == 'CHECK_IN').length;
-    final checkOutCount = records.where((r) => r.type == 'CHECK_OUT').length;
+
+    final checkInCount =
+        records.where((r) => r.type == 'CHECK_IN').length;
+
+    final checkOutCount =
+        records.where((r) => r.type == 'CHECK_OUT').length;
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
       child: Column(
@@ -1018,7 +1341,7 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                     label: const Text('Excel'),
                   ),
                   ElevatedButton.icon(
-                    onPressed: _showAddEmployeeDialog,
+                    onPressed: _showSelectMasterEmployeeDialog,
                     icon: const Icon(Icons.person_add_alt_1_rounded),
                     label: const Text('Tambah Akun Pegawai'),
                   ),
@@ -1068,6 +1391,7 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                             final month = group.key;
                             final monthRecords = group.value;
                             final unitGroups = _recordsByUnit(monthRecords);
+
                             return Card(
                               margin: const EdgeInsets.only(bottom: 8),
                               child: ExpansionTile(
@@ -1142,7 +1466,8 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                                         ),
                                       ),
                                       subtitle: Text(
-                                          '${unitGroup.value.length} data'),
+                                        '${unitGroup.value.length} data',
+                                      ),
                                       children: [
                                         for (final record in unitGroup.value)
                                           _buildAttendanceRecordTile(record),
@@ -1160,8 +1485,13 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
     );
   }
 
+  // =====================================================
+  // DETAIL REKAMAN ABSENSI
+  // =====================================================
+
   Widget _buildAttendanceRecordTile(AttendanceRecord record) {
     final isIn = record.type == 'CHECK_IN';
+
     final image = record.imagePath.startsWith('data:image')
         ? Image.memory(
             base64Decode(record.imagePath.split(',').last),
@@ -1170,6 +1500,7 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
             fit: BoxFit.cover,
           )
         : const Icon(Icons.photo_camera_outlined);
+
     return Card(
       elevation: 0.5,
       color: const Color(0xFFF8FBFE),
@@ -1186,14 +1517,19 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
           style: const TextStyle(fontWeight: FontWeight.w800),
         ),
         subtitle: Text(
-          '${record.employeeId ?? '-'} • ${record.dateLabel} • ${record.timeLabel}\n${AttendanceStatusService.calculateFromRecord(record).statusLabel} • Validitas: ${record.validity ?? 'VALID'}\n${record.address}',
+          '${record.employeeId ?? '-'} • ${record.dateLabel} • ${record.timeLabel}\n'
+          '${AttendanceStatusService.calculateFromRecord(record).statusLabel} '
+          '• Validitas: ${record.validity ?? 'VALID'}\n'
+          '${record.address}',
           maxLines: 3,
           overflow: TextOverflow.ellipsis,
         ),
         trailing: Container(
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
           decoration: BoxDecoration(
-            color: isIn ? const Color(0xFFE0F2F1) : const Color(0xFFFFF3E0),
+            color: isIn
+                ? const Color(0xFFE0F2F1)
+                : const Color(0xFFFFF3E0),
             borderRadius: BorderRadius.circular(20),
           ),
           child: Text(
@@ -1201,7 +1537,9 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
             style: TextStyle(
               fontSize: 10,
               fontWeight: FontWeight.w800,
-              color: isIn ? const Color(0xFF00897B) : const Color(0xFFE65100),
+              color: isIn
+                  ? const Color(0xFF00897B)
+                  : const Color(0xFFE65100),
             ),
           ),
         ),
@@ -1213,10 +1551,15 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
     if (record.imagePath.startsWith('data:image')) {
       return Future.value(record.imagePath);
     }
+
     final recordId = record.id;
+
     if (recordId == null) {
-      return Future.error(StateError('ID foto absensi tidak tersedia.'));
+      return Future.error(
+        StateError('ID foto absensi tidak tersedia.'),
+      );
     }
+
     return _recordPhotoLookups.putIfAbsent(
       recordId,
       () => AttendanceApiService.getPhoto(
@@ -1228,8 +1571,11 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
 
   void _showAttendanceDetails(AttendanceRecord record) {
     final photoFuture = _attendancePhoto(record);
+
     final status = AttendanceStatusService.calculateFromRecord(record);
+
     final validity = (record.validity ?? 'VALID').toUpperCase();
+
     showDialog<void>(
       context: context,
       builder: (dialogContext) => Dialog(
@@ -1259,17 +1605,21 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                           ),
                         );
                       }
+
                       if (!snapshot.hasData) {
                         return const Center(
                           child: CircularProgressIndicator(),
                         );
                       }
+
                       final separator = snapshot.data!.indexOf(',');
+
                       if (separator < 0) {
                         return const Center(
                           child: Text('Format foto absensi tidak valid.'),
                         );
                       }
+
                       return Image.memory(
                         base64Decode(snapshot.data!.substring(separator + 1)),
                         fit: BoxFit.contain,
@@ -1313,7 +1663,9 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Koordinat: ${record.latitude.toStringAsFixed(6)}, ${record.longitude.toStringAsFixed(6)} • Akurasi: ${record.accuracy.toStringAsFixed(1)} m',
+                        'Koordinat: ${record.latitude.toStringAsFixed(6)}, '
+                        '${record.longitude.toStringAsFixed(6)} • '
+                        'Akurasi: ${record.accuracy.toStringAsFixed(1)} m',
                       ),
                       const SizedBox(height: 4),
                       Text(record.address),
@@ -1334,6 +1686,10 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       ),
     );
   }
+
+  // =====================================================
+  // TAB PERMINTAAN AKUN
+  // =====================================================
 
   Widget _buildPendingAccountsTab() {
     return Column(
@@ -1360,6 +1716,7 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                   separatorBuilder: (_, __) => const SizedBox(height: 8),
                   itemBuilder: (context, index) {
                     final employee = _pendingEmployees[index];
+
                     return Card(
                       margin: EdgeInsets.zero,
                       child: Padding(
@@ -1374,7 +1731,8 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                               ),
                               title: Text(employee.name),
                               subtitle: Text(
-                                'ID Pegawai: ${employee.username}\nUnit: ${employee.division}',
+                                'ID Pegawai: ${employee.username}\n'
+                                'Unit: ${employee.division}',
                               ),
                               isThreeLine: true,
                             ),
@@ -1395,13 +1753,16 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                                 border: OutlineInputBorder(),
                               ),
                               items: _units
-                                  .map((unit) => DropdownMenuItem<String>(
-                                        value: unit.code,
-                                        child: Text(unit.name),
-                                      ))
+                                  .map(
+                                    (unit) => DropdownMenuItem<String>(
+                                      value: unit.code,
+                                      child: Text(unit.name),
+                                    ),
+                                  )
                                   .toList(),
                               onChanged: (value) {
                                 if (value == null) return;
+
                                 setState(() {
                                   _pendingUnitSelections[employee.serverId] =
                                       value;
@@ -1431,6 +1792,7 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                                       final unitCode = _pendingUnitSelections[
                                               employee.serverId] ??
                                           employee.unitCode;
+
                                       if (unitCode.isEmpty) {
                                         ScaffoldMessenger.of(context)
                                             .showSnackBar(
@@ -1442,6 +1804,7 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                                         );
                                         return;
                                       }
+
                                       await _updateEmployeeStatus(
                                         employee,
                                         'ACTIVE',
@@ -1472,15 +1835,20 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
     return Stack(
       clipBehavior: Clip.none,
       children: [
-        Icon(selected
-            ? Icons.person_add_alt_1_rounded
-            : Icons.person_add_alt_1_outlined),
+        Icon(
+          selected
+              ? Icons.person_add_alt_1_rounded
+              : Icons.person_add_alt_1_outlined,
+        ),
         if (_pendingEmployees.isNotEmpty)
           Positioned(
             top: -8,
             right: -12,
             child: Container(
-              constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+              constraints: const BoxConstraints(
+                minWidth: 18,
+                minHeight: 18,
+              ),
               padding: const EdgeInsets.symmetric(horizontal: 4),
               alignment: Alignment.center,
               decoration: const BoxDecoration(
@@ -1503,90 +1871,208 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
     );
   }
 
-  Widget _buildEmployeesTab() {
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: ElevatedButton.icon(
-              onPressed: _showAddEmployeeDialog,
-              icon: const Icon(Icons.person_add_alt_1_rounded),
-              label: const Text('Tambah Akun Pegawai'),
-            ),
+  // =====================================================
+  // TAB DAFTAR PEGAWAI
+  //
+  // Bagian pertama:
+  // Master pegawai dari database yang belum memiliki akun.
+  //
+  // Bagian kedua:
+  // Akun pegawai yang sudah ACTIVE.
+  // =====================================================
+
+  
+Widget _buildEmployeesTab() {
+  return Column(
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: ElevatedButton.icon(
+            onPressed: () => _showAddEmployeeDialog(),
+            icon: const Icon(Icons.person_add_alt_1_rounded),
+            label: const Text('Tambah Akun Pegawai'),
           ),
         ),
-        Expanded(
-          child: _employees.isEmpty
-              ? _emptyMenuState(
-                  Icons.person_off_outlined,
-                  'Belum ada akun pegawai aktif.',
-                )
-              : ListView.separated(
-                  padding: const EdgeInsets.all(16),
-                  itemCount: _employees.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 8),
-                  itemBuilder: (context, index) {
-                    final employee = _employees[index];
-                    return Card(
-                      margin: EdgeInsets.zero,
-                      child: ListTile(
-                        leading: const CircleAvatar(
-                          child: Icon(Icons.person_outline),
-                        ),
-                        title: Text(employee.name),
-                        subtitle: Text(
-                          'ID Pegawai: ${employee.username}\nUnit: ${employee.division} (${employee.unitCode})',
-                        ),
-                        isThreeLine: true,
-                        trailing: PopupMenuButton<String>(
-                          tooltip: 'Aksi pegawai',
-                          onSelected: (action) {
-                            if (action == 'edit') {
-                              _showEditEmployeeDialog(employee);
-                            } else if (action == 'delete') {
-                              _confirmDeactivateEmployee(employee);
-                            }
-                          },
-                          itemBuilder: (context) => [
-                            const PopupMenuItem(
-                              value: 'edit',
-                              child: Row(
-                                children: [
-                                  Icon(Icons.edit_outlined),
-                                  SizedBox(width: 12),
-                                  Text('Edit'),
-                                ],
-                              ),
-                            ),
-                            PopupMenuItem(
-                              value: 'delete',
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    Icons.delete_outline,
-                                    color: Colors.red.shade700,
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Text(
-                                    'Hapus',
-                                    style:
-                                        TextStyle(color: Colors.red.shade700),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
+      ),
+
+      Expanded(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            // =========================================
+            // MASTER PEGAWAI YANG BELUM MEMILIKI AKUN
+            // =========================================
+
+            Text(
+              'Master Pegawai - Belum Memiliki Akun '
+              '(${_availableMasterEmployees.length})',
+              style: const TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 15,
+                color: Color(0xFF0A2540),
+              ),
+            ),
+
+            const SizedBox(height: 10),
+
+            if (_availableMasterEmployees.isEmpty)
+              const Card(
+                child: ListTile(
+                  leading: Icon(
+                    Icons.info_outline,
+                    color: Colors.orange,
+                  ),
+                  title: Text(
+                    'Tidak ada master pegawai yang tersedia.',
+                  ),
+                  subtitle: Text(
+                    'Pastikan data master sudah diimpor '
+                    'dan endpoint master pegawai mengembalikan data.',
+                  ),
                 ),
+              )
+            else
+              ..._availableMasterEmployees.map((employee) {
+                return Card(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: ListTile(
+                    leading: const CircleAvatar(
+                      backgroundColor: Color(0xFFE3F2FD),
+                      child: Icon(
+                        Icons.person_outline,
+                        color: Color(0xFF1565C0),
+                      ),
+                    ),
+                    title: Text(
+                      employee.name,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'No. Staff: ${employee.employeeId}\n'
+                      'Departemen: ${employee.department.isEmpty ? '-' : employee.department}',
+                    ),
+                    isThreeLine: true,
+                    trailing: const Icon(
+                      Icons.arrow_forward_ios_rounded,
+                      size: 16,
+                    ),
+                    onTap: () {
+                      _showAddEmployeeDialog(
+                        selectedEmployee: employee,
+                      );
+                    },
+                  ),
+                );
+              }),
+
+            const SizedBox(height: 20),
+
+            const Divider(),
+
+            const SizedBox(height: 8),
+
+            // =========================================
+            // AKUN PEGAWAI YANG SUDAH AKTIF
+            // =========================================
+
+            Text(
+              'Akun Pegawai Aktif (${_employees.length})',
+              style: const TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 15,
+                color: Color(0xFF0A2540),
+              ),
+            ),
+
+            const SizedBox(height: 10),
+
+            if (_employees.isEmpty)
+              const Card(
+                child: ListTile(
+                  leading: Icon(
+                    Icons.person_off_outlined,
+                    color: Colors.grey,
+                  ),
+                  title: Text(
+                    'Belum ada akun pegawai aktif.',
+                  ),
+                ),
+              )
+            else
+              ..._employees.map((employee) {
+                return Card(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: ListTile(
+                    leading: const CircleAvatar(
+                      child: Icon(Icons.person_outline),
+                    ),
+                    title: Text(
+                      employee.name,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'No. Staff: ${employee.username}\n'
+                      'Unit: ${employee.division} (${employee.unitCode})',
+                    ),
+                    isThreeLine: true,
+                    trailing: PopupMenuButton<String>(
+                      tooltip: 'Aksi pegawai',
+                      onSelected: (action) {
+                        if (action == 'edit') {
+                          _showEditEmployeeDialog(employee);
+                        } else if (action == 'delete') {
+                          _confirmDeactivateEmployee(employee);
+                        }
+                      },
+                      itemBuilder: (context) => [
+                        const PopupMenuItem(
+                          value: 'edit',
+                          child: Row(
+                            children: [
+                              Icon(Icons.edit_outlined),
+                              SizedBox(width: 12),
+                              Text('Edit'),
+                            ],
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'delete',
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.delete_outline,
+                                color: Colors.red,
+                              ),
+                              const SizedBox(width: 12),
+                              const Text(
+                                'Hapus',
+                                style: TextStyle(color: Colors.red),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }),
+          ],
         ),
-      ],
-    );
-  }
+      ),
+    ],
+  );
+}
+
+
+  // =====================================================
+  // TAB PENGAJUAN IZIN
+  // =====================================================
 
   Widget _buildLeaveRequestsTab() {
     if (_leaveRequests.isEmpty) {
@@ -1595,19 +2081,24 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
         'Belum ada pengajuan izin.',
       );
     }
+
     return ListView.separated(
       padding: const EdgeInsets.all(16),
       itemCount: _leaveRequests.length,
       separatorBuilder: (_, __) => const SizedBox(height: 8),
       itemBuilder: (context, index) {
         final request = _leaveRequests[index];
+
         final start = DateTime.tryParse(request.startDate);
         final end = DateTime.tryParse(request.endDate);
+
         var dateLabel = request.startDate;
+
         if (start != null && end != null) {
           dateLabel =
               '${start.day} ${_monthNameOf(start.month)} ${start.year} - ${end.day} ${_monthNameOf(end.month)} ${end.year}';
         }
+
         return Card(
           margin: EdgeInsets.zero,
           child: Padding(
@@ -1627,7 +2118,10 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                         : request.reason,
                   ),
                   subtitle: Text(
-                    '${request.employeeId?.isNotEmpty == true ? '${request.employeeId} • ' : ''}${request.reason}\n$dateLabel\n${request.details.isNotEmpty ? request.details : '-'}',
+                    '${request.employeeId?.isNotEmpty == true ? '${request.employeeId} • ' : ''}'
+                    '${request.reason}\n'
+                    '$dateLabel\n'
+                    '${request.details.isNotEmpty ? request.details : '-'}',
                   ),
                   isThreeLine: true,
                 ),
@@ -1639,6 +2133,7 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                         id: request.id,
                         status: status,
                       );
+
                       await _load();
                     },
                     itemBuilder: (_) => const [
@@ -1682,8 +2177,13 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
     );
   }
 
+  // =====================================================
+  // TAB PANTAU LOKASI
+  // =====================================================
+
   Widget _buildLocationMonitorTab() {
     final dateLabel = DateFormat('dd MMM yyyy').format(_traceDate);
+
     return Column(
       children: [
         Padding(
@@ -1724,7 +2224,9 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                   ],
                   onChanged: (value) {
                     if (value == null) return;
+
                     setState(() => _selectedTraceEmployeeId = value);
+
                     _loadLocationTraces();
                   },
                 ),
@@ -1761,14 +2263,17 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                       separatorBuilder: (_, __) => const SizedBox(height: 8),
                       itemBuilder: (context, index) {
                         final trace = _locationTraces[index];
+
                         final address = trace.address.trim();
+
                         return Card(
                           margin: EdgeInsets.zero,
                           child: ListTile(
                             title: Text(
                               trace.employeeName,
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w700),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                             isThreeLine: true,
                             trailing: IconButton(
@@ -1787,11 +2292,13 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                                           ? 'Keterangan lokasi tidak dapat dimuat'
                                           : snapshot.data ??
                                               'Memuat keterangan lokasi…';
+
                                       return Text(
                                         '${trace.email} • ${trace.office}\n'
                                         '${DateFormat('HH:mm:ss').format(trace.recordedAt)} WIB\n'
                                         '$resolvedAddress\n'
-                                        'Lat: ${trace.latitude.toStringAsFixed(6)}, Long: ${trace.longitude.toStringAsFixed(6)} • '
+                                        'Lat: ${trace.latitude.toStringAsFixed(6)}, '
+                                        'Long: ${trace.longitude.toStringAsFixed(6)} • '
                                         'Akurasi ±${trace.accuracy.toStringAsFixed(1)} m',
                                       );
                                     },
@@ -1800,7 +2307,8 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                                     '${trace.email} • ${trace.office}\n'
                                     '${DateFormat('HH:mm:ss').format(trace.recordedAt)} WIB\n'
                                     '$address\n'
-                                    'Lat: ${trace.latitude.toStringAsFixed(6)}, Long: ${trace.longitude.toStringAsFixed(6)} • '
+                                    'Lat: ${trace.latitude.toStringAsFixed(6)}, '
+                                    'Long: ${trace.longitude.toStringAsFixed(6)} • '
                                     'Akurasi ±${trace.accuracy.toStringAsFixed(1)} m',
                                   ),
                           ),
@@ -1812,11 +2320,19 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
     );
   }
 
+  // =====================================================
+  // DISPOSE
+  // =====================================================
+
   @override
   void dispose() {
     _pendingPollTimer?.cancel();
     super.dispose();
   }
+
+  // =====================================================
+  // BUILD UTAMA
+  // =====================================================
 
   @override
   Widget build(BuildContext context) {
@@ -1827,6 +2343,7 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
       'Pengajuan Izin',
       'Pantau Lokasi',
     ];
+
     final menu = switch (_selectedMenu) {
       0 => _buildAttendanceTab(),
       1 => _buildPendingAccountsTab(),
@@ -1874,7 +2391,10 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
                         const SizedBox(height: 4),
                         const Text(
                           'Panel Administrasi • PT BPR BANK DAERAH PATI',
-                          style: TextStyle(color: Colors.white70, fontSize: 12),
+                          style: TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12,
+                          ),
                         ),
                       ],
                     ),
@@ -1894,7 +2414,10 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
           ),
           Expanded(
             child: _loadError != null
-                ? _emptyMenuState(Icons.error_outline, _loadError!)
+                ? _emptyMenuState(
+                    Icons.error_outline,
+                    _loadError!,
+                  )
                 : _loading
                     ? const Center(child: CircularProgressIndicator())
                     : menu,
@@ -1905,6 +2428,7 @@ class _AdminRekapPageState extends State<AdminRekapPage> {
         selectedIndex: _selectedMenu,
         onDestinationSelected: (index) {
           setState(() => _selectedMenu = index);
+
           if (index == 4) _loadLocationTraces();
         },
         destinations: [

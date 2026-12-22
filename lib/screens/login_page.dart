@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/auth_user.dart';
-import '../models/office_unit.dart';
+//import '../models/office_unit.dart';
 import '../services/api_service.dart';
 import '../services/auth_service.dart';
 import '../widgets/bdp_logo.dart';
@@ -53,158 +53,6 @@ class _LoginPageState extends State<LoginPage> {
       });
     }
   }
-
-  Future<void> _showRegistrationDialog() async {
-    late final List<OfficeUnit> units;
-    try {
-      units = await AuthService.getUnits();
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Daftar unit tidak dapat dimuat: $error')),
-      );
-      return;
-    }
-    if (!mounted) return;
-    final formKey = GlobalKey<FormState>();
-    final nameController = TextEditingController();
-    final employeeIdController = TextEditingController();
-    final passwordController = TextEditingController();
-    String? selectedUnitCode;
-
-    final registered = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => AlertDialog(
-          title: const Text('Daftar Akun Pegawai'),
-          content: SingleChildScrollView(
-            child: Form(
-              key: formKey,
-              child: SizedBox(
-                width: 420,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextFormField(
-                      controller: nameController,
-                      decoration: const InputDecoration(
-                        labelText: 'Nama Lengkap',
-                        border: OutlineInputBorder(),
-                      ),
-                      validator: (value) =>
-                          value == null || value.trim().isEmpty
-                              ? 'Nama wajib diisi'
-                              : null,
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: employeeIdController,
-                      decoration: const InputDecoration(
-                        labelText: 'Email / ID Pegawai',
-                        border: OutlineInputBorder(),
-                      ),
-                      validator: (value) {
-                        return value == null || value.trim().isEmpty
-                            ? 'ID Pegawai wajib diisi'
-                            : null;
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: selectedUnitCode,
-                      decoration: const InputDecoration(
-                        labelText: 'Unit Penugasan',
-                        border: OutlineInputBorder(),
-                      ),
-                      items: units
-                          .map((unit) => DropdownMenuItem<String>(
-                                value: unit.code,
-                                child: Text(unit.name),
-                              ))
-                          .toList(),
-                      onChanged: (value) => setDialogState(
-                        () => selectedUnitCode = value,
-                      ),
-                      validator: (value) =>
-                          value == null ? 'Unit penugasan wajib dipilih' : null,
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: passwordController,
-                      obscureText: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Password',
-                        border: OutlineInputBorder(),
-                      ),
-                      validator: (value) =>
-                          AuthService.validatePassword(value ?? ''),
-                    ),
-                    const SizedBox(height: 8),
-                    const Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        'Minimal 12 karakter, berisi huruf besar, huruf kecil, angka, dan simbol.',
-                        style: TextStyle(fontSize: 12, color: Colors.black54),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('Batal'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                if (!formKey.currentState!.validate()) return;
-                try {
-                  final selectedUnit = units.firstWhere(
-                    (unit) => unit.code == selectedUnitCode,
-                  );
-                  await AuthService.registerEmployee(
-                    name: nameController.text,
-                    employeeId: employeeIdController.text,
-                    division: selectedUnit.name,
-                    unitCode: selectedUnit.code,
-                    password: passwordController.text,
-                  );
-                  if (dialogContext.mounted) {
-                    Navigator.pop(dialogContext, true);
-                  }
-                } catch (error) {
-                  if (!dialogContext.mounted) return;
-                  ScaffoldMessenger.of(dialogContext).showSnackBar(
-                    SnackBar(content: Text(error.toString())),
-                  );
-                }
-              },
-              child: const Text('Daftar'),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      nameController.dispose();
-      employeeIdController.dispose();
-      passwordController.dispose();
-    });
-
-    if (registered == true && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-              'Pendaftaran terkirim. Akun menunggu persetujuan (ACC) admin.'),
-          backgroundColor: Color(0xFF00897B),
-        ),
-      );
-    }
-  }
-
   @override
   void dispose() {
     _usernameController.dispose();
@@ -424,16 +272,6 @@ class _LoginPageState extends State<LoginPage> {
                                                 style: TextStyle(
                                                     fontWeight: FontWeight.w800,
                                                     letterSpacing: 0.8)),
-                                      ),
-                                    ),
-                                    const SizedBox(height: 10),
-                                    OutlinedButton.icon(
-                                      onPressed: _showRegistrationDialog,
-                                      icon: const Icon(
-                                          Icons.person_add_alt_1_rounded),
-                                      label: const Text('Daftar Akun Pegawai'),
-                                      style: OutlinedButton.styleFrom(
-                                        minimumSize: const Size.fromHeight(48),
                                       ),
                                     ),
                                   ],

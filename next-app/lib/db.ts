@@ -89,6 +89,15 @@ const schema = `
     REFERENCES employees(employee_id)
     ON UPDATE CASCADE
     ON DELETE RESTRICT;
+  
+  ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS unit_code TEXT
+    REFERENCES units(code)
+    ON UPDATE CASCADE
+    ON DELETE RESTRICT;
+
+  CREATE INDEX IF NOT EXISTS idx_users_unit_code
+    ON users(unit_code);
 
   -- Satu No. Staff hanya boleh memiliki satu akun
   CREATE UNIQUE INDEX IF NOT EXISTS idx_users_employee_id_unique

@@ -19,6 +19,7 @@ type User = {
   name: string;
   email: string | null;
   office: string;
+  unitCode: string | null;
   role: "admin" | "pegawai";
   status: string;
 };
@@ -78,8 +79,8 @@ async function sessionFor(request: Request): Promise<Session | null> {
 
   const result = await pool.query(
     `SELECT users.id, users.employee_id, users.name,
-            users.email, users.office, users.role,
-            users.status, sessions.token_hash
+            users.email, users.office, users.unit_code,
+            users.role, users.status, sessions.token_hash
      FROM sessions
      JOIN users ON users.id = sessions.user_id
      WHERE sessions.token_hash = $1
@@ -98,6 +99,7 @@ async function sessionFor(request: Request): Promise<Session | null> {
       name: row.name,
       email: row.email ?? null,
       office: row.office,
+      unitCode: row.unit_code ?? null,
       role: row.role,
       status: row.status,
     },
@@ -193,6 +195,185 @@ async function createUser(
   }
 }
 
+async function createAdminEmployee(
+  name: unknown,
+  employeeId: unknown,
+  unitCode: unknown,
+  password: unknown,
+) {
+  if (typeof name !== "string" || !name.trim()) {
+    fail("Nama pegawai wajib diisi.");
+  }
+
+  const normalizedEmployeeId =
+    typeof employeeId === "string" ? employeeId.trim() : "";
+
+  if (!/^\d+$/.test(normalizedEmployeeId)) {
+    fail("No. Staff harus berupa angka.");
+  }
+
+  const normalizedUnitCode =
+    typeof unitCode === "string" ? unitCode.trim() : "";
+
+  if (!normalizedUnitCode) {
+    fail("Unit penugasan wajib dipilih.");
+  }
+
+  if (
+    typeof password !== "string" ||
+    !passwordPattern.test(password)
+  ) {
+    fail(
+      "Password harus 12-128 karakter dan mencakup huruf besar, huruf kecil, angka, dan simbol.",
+    );
+  }
+
+  const passwordHash = await hashPassword(password);
+  const client: PoolClient = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const unitResult = await client.query(
+      `SELECT code, name FROM units WHERE code = $1`,
+      [normalizedUnitCode],
+    );
+
+    if (!unitResult.rowCount) {
+      fail("Unit penugasan tidak ditemukan.");
+    }
+
+    const unit = unitResult.rows[0];
+
+    // Pastikan No. Staff tersedia di master pegawai.
+    // Jika sudah ada dari Excel, data master tidak ditimpa.
+    await client.query(
+      `INSERT INTO employees (employee_id, name, department)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (employee_id) DO NOTHING`,
+      [
+        normalizedEmployeeId,
+        name.trim(),
+        unit.name,
+      ],
+    );
+
+    // Buat akun pegawai tanpa email.
+    const result = await client.query(
+      `INSERT INTO users (
+         name,
+         email,
+         office,
+         unit_code,
+         employee_id,
+         password_hash,
+         role,
+         status
+       )
+       VALUES ($1, NULL, $2, $3, $4, $5, 'pegawai', 'ACTIVE')
+       RETURNING
+         id,
+         name,
+         employee_id AS "employeeId",
+         email,
+         office,
+         unit_code AS "unitCode",
+         role,
+         status`,
+      [
+        name.trim(),
+        unit.name,
+        unit.code,
+        normalizedEmployeeId,
+        passwordHash,
+      ],
+    );
+
+    await client.query("COMMIT");
+
+    return result.rows[0];
+
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === "23505"
+    ) {
+      fail("No. Staff tersebut sudah memiliki akun pegawai.", 409);
+    }
+
+    throw error;
+
+  } finally {
+    client.release();
+  }
+}
+
+// =====================================================
+// TAMBAHAN: MEMBUAT MASTER PEGAWAI BARU SECARA MANUAL
+// POST /api/admin/master-employees
+// =====================================================
+
+async function createMasterEmployee(
+  name: unknown,
+  employeeId: unknown,
+  department: unknown,
+) {
+  if (typeof name !== "string" || !name.trim()) {
+    fail("Nama pegawai wajib diisi.");
+  }
+
+  const normalizedEmployeeId =
+    typeof employeeId === "string" ? employeeId.trim() : "";
+
+  if (!/^\d+$/.test(normalizedEmployeeId)) {
+    fail("No. Staff harus berupa angka.");
+  }
+
+  if (typeof department !== "string" || !department.trim()) {
+    fail("Departemen wajib diisi.");
+  }
+
+  try {
+    const result = await pool.query(
+      `INSERT INTO employees (
+         employee_id,
+         name,
+         department
+       )
+       VALUES ($1, $2, $3)
+       RETURNING
+         employee_id AS "employeeId",
+         name,
+         department`,
+      [
+        normalizedEmployeeId,
+        name.trim(),
+        department.trim(),
+      ],
+    );
+
+    return result.rows[0];
+
+  } catch (error) {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === "23505"
+    ) {
+      fail("No. Staff sudah terdaftar di master pegawai.", 409);
+    }
+
+    throw error;
+  }
+}
+
+// =====================================================
+
 function jakartaDate(date = new Date()) {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Jakarta",
@@ -243,11 +424,42 @@ async function getEmployees(status: string) {
   const allowed = ["PENDING", "ACTIVE", "REJECTED", "INACTIVE"];
   if (!allowed.includes(status)) fail("Filter status tidak valid.");
   const result = await pool.query(
-    `SELECT id, name, email, office, role, status
-     FROM users WHERE role = 'pegawai' AND status = $1
-     ORDER BY name`,
+    `SELECT
+        id,
+        name,
+        employee_id AS "employeeId",
+        email,
+        office,
+        unit_code AS "unitCode",
+        role,
+        status
+      FROM users
+      WHERE role = 'pegawai' AND status = $1
+      ORDER BY name`,
     [status],
   );
+  return result.rows;
+}
+
+// =====================================================
+// MENGAMBIL MASTER PEGAWAI YANG BELUM MEMILIKI AKUN
+// =====================================================
+
+async function getAvailableMasterEmployees() {
+  const result = await pool.query(
+    `SELECT
+        e.employee_id AS "employeeId",
+        e.name,
+        e.department
+     FROM employees e
+     WHERE NOT EXISTS (
+       SELECT 1
+       FROM users u
+       WHERE u.employee_id = e.employee_id
+     )
+     ORDER BY e.name ASC`
+  );
+
   return result.rows;
 }
 
@@ -490,6 +702,7 @@ async function handle(request: Request) {
             name: user.name,
             email: user.email ?? null,
             office: user.office,
+            unitCode: user.unit_code ?? null,
             role: user.role,
             status: user.status,
           },
@@ -805,6 +1018,44 @@ async function handle(request: Request) {
       });
     }
 
+    // =====================================================
+    // MASTER PEGAWAI
+    // =====================================================
+
+    // GET: Mengambil master pegawai yang belum memiliki akun.
+    if (
+      group === "admin" &&
+      action === "master-employees" &&
+      method === "GET"
+    ) {
+      await requireSession(request, true);
+
+      return json({
+        employees: await getAvailableMasterEmployees(),
+      });
+    }
+
+    // POST: Admin menambahkan master pegawai baru.
+    if (
+      group === "admin" &&
+      action === "master-employees" &&
+      method === "POST"
+    ) {
+      await requireSession(request, true);
+
+      const data = await bodyOf(request);
+
+      const employee = await createMasterEmployee(
+        data.name,
+        data.employeeId,
+        data.department,
+      );
+
+      return json({ employee }, 201);
+    }
+
+    // =====================================================
+
     if (group === "admin" && action === "employees" && method === "GET") {
       await requireSession(request, true);
       const status = new URL(request.url).searchParams.get("status") ?? "ACTIVE";
@@ -812,21 +1063,19 @@ async function handle(request: Request) {
     }
 
     if (group === "admin" && action === "employees" && method === "POST") {
-      await requireSession(request, true);
-      const data = await bodyOf(request);
-      return json(
-        {
-          user: await createUser(
-            data.name,
-            data.email,
-            data.office,
-            data.password,
-            "ACTIVE",
-          ),
-        },
-        201,
-      );
-    }
+        await requireSession(request, true);
+
+        const data = await bodyOf(request);
+
+        const user = await createAdminEmployee(
+          data.name,
+          data.employeeId,
+          data.unitCode,
+          data.password,
+        );
+
+        return json({ user }, 201);
+      }
 
     if (
       group === "admin" &&
